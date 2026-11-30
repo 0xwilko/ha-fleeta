@@ -112,8 +112,11 @@ for its history.
 | Car | first FLEETA car | Which dashcam to show |
 | Name | the car's name | A different name for the card |
 | Place shown under the name | Zone | **Zone** shows Home, Work or Away from your zones. **Street and town** shows, for example, "Westminster, London" (see Privacy) |
-| Route trail | 24 hours | Hours of route drawn on the map. 0 for none |
-| Map style | Light | Light, Dark, or follow your theme |
+| Route trail | 24 hours | Hours of route drawn when the card opens. 0 for none |
+| Light or dark map | Light | Light, Dark, or follow your theme |
+| Map style | Default | Home Assistant's own map styles: Default, Colourful, Natural, Muted, Grey, Toner (black and white) or Neon (dark). Needs Home Assistant 2026.11 or newer; Neon needs 2026.12 |
+| Route colour | Home Assistant's colour | Pick any colour for the route and the car marker |
+| Show route trail buttons on the card | on | **Off**, **1h**, **6h**, **12h**, **24h**, **3d** and **7d** buttons under the map change how much route is shown. The period you pick is kept on that phone or computer until you change the card's Route trail setting |
 | Show the map | on | Turn off for a smaller card with just the tiles |
 
 In YAML the card is simply:

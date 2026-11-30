@@ -4,9 +4,11 @@
 (() => {
   const TAG = 'fleeta-card';
   if (customElements.get(TAG)) return;
-  const VERSION = '1.3.4';
+  const VERSION = '1.3.5';
 
-  const DEFAULTS = { place: 'zone', hours_to_show: 24, map_theme: 'light', show_map: true };
+  const DEFAULTS = { place: 'zone', hours_to_show: 24, map_theme: 'light', map_style: 'default', trail_buttons: true, show_map: true };
+  // Home Assistant's own map styles (2026.11 and newer; Neon from 2026.12). An unknown one shows the default map.
+  const MAP_STYLES = ['default', 'colorful', 'natural', 'muted', 'gray', 'toner', 'neon'];
   const BAD = ['unavailable', 'unknown', ''];
 
   // One shared cache of place names, so several cards and page reloads don't repeat lookups.
@@ -25,6 +27,34 @@
     } catch (e) { /* storage unavailable */ }
   };
   const clean = (s) => String(s == null ? '' : s).replace(/[<>]/g, '').trim().slice(0, 60);
+
+  // Route trail periods offered on the card, in hours.
+  const TRAIL_CHOICES = [[0, 'Off'], [1, '1h'], [6, '6h'], [12, '12h'], [24, '24h'], [72, '3d'], [168, '7d']];
+  const TRAIL_KEY = 'fleeta-card-trail';
+  // The period picked on the card is kept in this browser until the card's own setting is changed.
+  const trailKey = (c) => String(c.entity || 'first-car');
+  const trailRead = (c) => {
+    try {
+      const v = (JSON.parse(localStorage.getItem(TRAIL_KEY) || '{}') || {})[trailKey(c)];
+      if (v && v.base === c.hours_to_show && TRAIL_CHOICES.some(([h]) => h === v.value)) return v.value;
+    } catch (e) { /* storage unavailable */ }
+    return null;
+  };
+  const trailSave = (c, value) => {
+    try {
+      const all = JSON.parse(localStorage.getItem(TRAIL_KEY) || '{}') || {};
+      all[trailKey(c)] = { base: c.hours_to_show, value };
+      localStorage.setItem(TRAIL_KEY, JSON.stringify(all));
+    } catch (e) { /* storage unavailable */ }
+  };
+  // Route colour: the colour picker's [red, green, blue], a #hex colour, or a theme colour name such as "red".
+  const toColour = (v) => {
+    if (Array.isArray(v) && v.length === 3 && v.every((n) => Number.isFinite(Number(n)) && n >= 0 && n <= 255)) {
+      return '#' + v.map((n) => Math.round(Number(n)).toString(16).padStart(2, '0')).join('');
+    }
+    if (typeof v === 'string' && (/^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(v) || /^[a-z][a-z-]{1,30}$/.test(v))) return v;
+    return null;
+  };
 
   // Street/area and town from OpenStreetMap. Only used when the card is set to "Street and town".
   async function lookupPlace(lat, lon) {
@@ -105,6 +135,14 @@
     --ha-card-border-radius:18px;--ha-card-border-width:0;--ha-card-box-shadow:none;--ha-card-background:transparent;
     box-shadow:0 0 0 1px rgba(140,165,255,.25)}
   .map.hide{display:none}
+  .trail{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px}
+  .trail[hidden],.trail.hide{display:none}
+  .trail .lab{font-size:13.5px;color:#9db0da;margin-right:4px}
+  .trail button{font:inherit;font-size:13px;font-weight:600;line-height:1;padding:7px 11px;border-radius:14px;cursor:pointer;color:#cfd6e4;
+    background:linear-gradient(160deg,rgba(28,46,96,.85),rgba(16,28,62,.85));border:1px solid rgba(125,155,255,.24)}
+  .trail button.on{color:#fff;background:linear-gradient(160deg,#4b7cff,#1f46c8);border-color:rgba(160,190,255,.55);
+    box-shadow:0 0 10px rgba(70,120,255,.35)}
+  .trail button:focus-visible{outline:none;box-shadow:0 0 0 2px #6f95ff}
   .map .none{display:flex;align-items:center;justify-content:center;height:180px;color:#5b6780;font-size:14px}
   .tiles{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
   .tile{display:flex;align-items:center;gap:12px;min-width:0;padding:14px 16px;border-radius:18px;cursor:pointer;outline:none;
@@ -148,12 +186,18 @@
         name: 'Name (leave empty to use the car name)',
         place: 'Place shown under the name',
         hours_to_show: 'Route trail',
-        map_theme: 'Map style',
+        map_theme: 'Light or dark map',
+        map_style: 'Map style',
+        trail_color: 'Route colour',
+        trail_buttons: 'Show route trail buttons on the card',
         show_map: 'Show the map',
       };
       const HELP = {
         place: 'Street and town looks the position up on OpenStreetMap, so the position is sent to them.',
-        hours_to_show: 'Hours of route to draw on the map. 0 for none.',
+        hours_to_show: 'Hours of route to draw when the card opens. 0 for none.',
+        trail_color: 'Colours the route and the car marker. Leave unset for Home Assistant\'s own colour.',
+        trail_buttons: 'Off, 1h, 6h, 12h, 24h, 3d and 7d buttons under the map. A period picked there is kept on that device.',
+        map_style: 'Needs Home Assistant 2026.11 or newer. Neon needs 2026.12 and is always dark.',
       };
       return {
         schema: [
@@ -171,6 +215,17 @@
               { value: 'auto', label: 'Follow my theme' },
             ] } } },
           ] },
+          { name: 'map_style', selector: { select: { mode: 'dropdown', options: [
+            { value: 'default', label: 'Default' },
+            { value: 'colorful', label: 'Colourful' },
+            { value: 'natural', label: 'Natural' },
+            { value: 'muted', label: 'Muted' },
+            { value: 'gray', label: 'Grey' },
+            { value: 'toner', label: 'Toner (black and white)' },
+            { value: 'neon', label: 'Neon (dark)' },
+          ] } } },
+          { name: 'trail_color', selector: { color_rgb: {} } },
+          { name: 'trail_buttons', selector: { boolean: {} } },
           { name: 'show_map', selector: { boolean: {} } },
         ],
         computeLabel: (s) => LABELS[s.name],
@@ -192,10 +247,14 @@
       c.hours_to_show = Math.max(0, Math.min(168, Number(c.hours_to_show) || 0));
       if (!['zone', 'address'].includes(c.place)) c.place = 'zone';
       if (!['light', 'dark', 'auto'].includes(c.map_theme)) c.map_theme = 'light';
+      if (!MAP_STYLES.includes(c.map_style)) c.map_style = 'default';
+      c.trail_color = toColour(c.trail_color);
+      c.trail_buttons = c.trail_buttons !== false;
       this._config = c;
       this._built = false;
       this._mapCfg = '';
       this._map = null;
+      this._trailPick = trailRead(c);
       if (this._hass) this._render(true);
     }
 
@@ -266,6 +325,7 @@
           <div class="pill"><ha-icon icon="mdi:cloud-check-outline"></ha-icon><span></span></div>
         </div>
         <div class="map"></div>
+        <div class="trail" role="group" aria-label="Route trail"><span class="lab">Route trail</span></div>
         <div class="tiles">
           <div class="tile t-status" role="button" tabindex="0"><ha-icon icon="mdi:car-brake-parking"></ha-icon><div class="txt"><div class="val"></div><div class="lbl">Status</div></div></div>
           <div class="tile t-speed" role="button" tabindex="0"><ha-icon icon="mdi:speedometer"></ha-icon><div class="txt"><div class="val"></div><div class="lbl">Speed</div></div></div>
@@ -280,7 +340,7 @@
       q('.ver').textContent = 'FLEETA Car v' + VERSION;
       this._el = {
         card, head: q('.head'), name: q('.name'), place: q('.place'), pill: q('.pill'), pillIcon: q('.pill ha-icon'), pillTxt: q('.pill span'),
-        map: q('.map'), tiles: q('.tiles'), msg: q('.msg'), ver: q('.ver'),
+        map: q('.map'), trail: q('.trail'), tiles: q('.tiles'), msg: q('.msg'), ver: q('.ver'),
         status: q('.t-status'), statusIcon: q('.t-status ha-icon'), statusVal: q('.t-status .val'),
         speed: q('.t-speed'), speedIcon: q('.t-speed ha-icon'), speedVal: q('.t-speed .val'), speedLbl: q('.t-speed .lbl'),
         gps: q('.t-gps'), gpsVal: q('.t-gps .val'),
@@ -298,6 +358,38 @@
       bind(this._el.gps, 'gps');
       bind(this._el.trip, 'trip');
       bind(this._el.event, 'eventTap');
+      this._el.trailBtns = TRAIL_CHOICES.map(([h, label]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        b.title = h === 0 ? 'No route trail' : 'Route for the last ' + label;
+        b.addEventListener('click', (e) => { e.stopPropagation(); this._setTrail(h); });
+        this._el.trail.appendChild(b);
+        return [h, b];
+      });
+    }
+
+    /* ---------- route trail ---------- */
+    _trailHours() {
+      return this._trailPick != null ? this._trailPick : this._config.hours_to_show;
+    }
+    _paintTrail() {
+      const c = this._config;
+      const el = this._el;
+      el.trail.classList.toggle('hide', c.show_map === false || !c.trail_buttons);
+      const now = this._trailHours();
+      el.trailBtns.forEach(([h, b]) => {
+        b.classList.toggle('on', h === now);
+        b.setAttribute('aria-pressed', h === now ? 'true' : 'false');
+      });
+    }
+    _setTrail(h) {
+      if (!this._config || !TRAIL_CHOICES.some(([x]) => x === h)) return;
+      this._trailPick = h;
+      trailSave(this._config, h);
+      this._paintTrail();
+      const id = this._hass && this._tracker();
+      if (id) this._ensureMap(id);
     }
     _moreInfo(entityId) {
       this.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId }, bubbles: true, composed: true }));
@@ -310,13 +402,14 @@
       if (c.show_map === false) return;
       const cfg = {
         type: 'map',
-        entities: [{ entity: trackerId, label_mode: 'icon' }],
-        hours_to_show: c.hours_to_show,
+        entities: [Object.assign({ entity: trackerId, label_mode: 'icon' }, c.trail_color ? { color: c.trail_color } : {})],
+        hours_to_show: this._trailHours(),
         theme_mode: c.map_theme,
         default_zoom: 15,
         auto_fit: true,
         aspect_ratio: '16:10',
       };
+      if (c.map_style !== 'default') cfg.map_style = c.map_style;
       const key = JSON.stringify(cfg);
       if (key === this._mapCfg) { if (this._map) this._map.hass = this._hass; return; }
       this._mapCfg = key;
@@ -344,12 +437,12 @@
       const el = this._el;
       const trackerId = this._tracker();
       if (!trackerId) {
-        el.head.hidden = true; el.map.hidden = true; el.tiles.hidden = true;
+        el.head.hidden = true; el.map.hidden = true; el.trail.hidden = true; el.tiles.hidden = true;
         el.msg.hidden = false;
         el.msg.textContent = 'No FLEETA car found. Add the FLEETA integration, then pick your car in this card\'s settings.';
         return;
       }
-      el.head.hidden = false; el.map.hidden = false; el.tiles.hidden = false; el.msg.hidden = true;
+      el.head.hidden = false; el.map.hidden = false; el.trail.hidden = false; el.tiles.hidden = false; el.msg.hidden = true;
       const ids = this._related(trackerId);
       ids.tracker = trackerId;
       this._ids = ids;
@@ -359,6 +452,7 @@
       if (!force && this._last && watch.every((s, i) => s === this._last[i])) { if (this._map) this._map.hass = h; return; }
       this._last = watch;
       this._ensureMap(trackerId);
+      this._paintTrail();
 
       const st = (k) => (ids[k] ? h.states[ids[k]] : null);
       const ok = (s) => !!s && !BAD.includes(s.state);
