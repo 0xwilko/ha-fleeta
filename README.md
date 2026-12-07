@@ -100,12 +100,32 @@ dashboard resource to add.
 2. Search for **FLEETA Car** and pick it. It finds your car by itself.
 3. Click **Save**.
 
-It shows the car's name and where it is, an Online or Offline badge, a live map
-with the car's route, and tiles for **Status**, **Speed**, **Last GPS fix**,
+It shows the car's name, whether it is parked or driving and where it is, an
+Online or Offline badge, a live map with the car's route, **Footage** and
+**FLEETA app** buttons, and tiles for **Status**, **Speed**, **Last GPS fix**,
 **Last trip** and **Last event**. While the car is driving, the speed tile shows an
-arrow pointing the way it is heading. The last event tile shows the dashcam's
-own picture of that moment; tap it to see the picture large. Tap any other tile
-for its history.
+arrow pointing the way it is heading.
+
+Tap a tile for a detail screen. Each one scrolls, and you close it by swiping it
+down, tapping outside it or tapping **X**:
+
+| Tile | Detail screen |
+|---|---|
+| Status or Last GPS fix | How long the car has been parked or driving and where, a bar of today's parked and driving times, today's stops (named from your zones), and **Show on map** |
+| Speed | The speed now, a speed graph for the last trip or the last 6 hours, top and average speed, trips today and speed events in the last 7 days |
+| Last trip | Distance, start and end times, the route on the map, where it started and finished, driving time, time stopped on the way, average and top speed, and the last 7 days of trips |
+| Last event | The dashcam's picture full size (pinch, double-tap or double-click to zoom), when and where it happened, which cameras recorded video, **Watch in FLEETA**, **Save picture** and the last 7 days of events |
+
+Every detail screen has a **History** button for Home Assistant's own history view.
+The detail screens use your Home Assistant history (7 days), so nothing extra is
+asked of FLEETA. FLEETA sends the speed every few minutes, so the speed graph is an
+outline of the drive rather than every change.
+
+**Live** and **Recorded** open the FLEETA website, where you watch the camera and
+its recordings. **FLEETA app** opens the FLEETA app's page in the App Store on an
+iPhone or iPad and Google Play on Android (the FLEETA website on a computer).
+**Places stopped** opens a dashboard page of your choice; it only shows when you
+set one.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -118,6 +138,8 @@ for its history.
 | Route colour | Home Assistant's colour | Pick any colour for the route and the car marker |
 | Show route trail buttons on the card | on | **Off**, **1h**, **6h**, **12h**, **24h**, **3d** and **7d** buttons under the map change how much route is shown. The period you pick is kept on that phone or computer until you change the card's Route trail setting |
 | Show the map | on | Turn off for a smaller card with just the tiles |
+| Show the Footage and FLEETA app buttons | on | The **Footage** (Live, Recorded) and **FLEETA app** buttons under the map |
+| Places stopped page | none | A dashboard page for the **Places stopped** button, for example `/dashboard-home/stops`. Leave empty to hide the button |
 
 In YAML the card is simply:
 
@@ -194,6 +216,8 @@ your allowance.
   position to OpenStreetMap (`nominatim.openstreetmap.org`) to look up the street
   and town, at most once a minute, and remembers the answers on that device. In a
   zone such as Home it shows the zone name and looks nothing up. It is off by default.
+  The **Live**, **Recorded**, **FLEETA app** and **Watch in FLEETA** buttons only
+  open the FLEETA website or app store page when you tap them; nothing is sent with them.
 - **Download diagnostics** removes the key, camera serial numbers, camera names
   and GPS positions, so it is safe to share when asking for help.
 
