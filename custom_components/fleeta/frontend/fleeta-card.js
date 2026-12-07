@@ -4,12 +4,46 @@
 (() => {
   const TAG = 'fleeta-card';
   if (customElements.get(TAG)) return;
-  const VERSION = '1.3.5';
+  const VERSION = '1.4.0';
 
-  const DEFAULTS = { place: 'zone', hours_to_show: 24, map_theme: 'light', map_style: 'default', trail_buttons: true, show_map: true };
+  const DEFAULTS = {
+    place: 'zone', hours_to_show: 24, map_theme: 'light', map_style: 'default', trail_buttons: true, show_map: true,
+    show_links: true, places_path: '',
+  };
   // Home Assistant's own map styles (2026.11 and newer; Neon from 2026.12). An unknown one shows the default map.
   const MAP_STYLES = ['default', 'colorful', 'natural', 'muted', 'gray', 'toner', 'neon'];
   const BAD = ['unavailable', 'unknown', ''];
+
+  // Where the Footage and FLEETA app buttons go.
+  const FLEETA_WEB = 'https://app.fleeta.io/';
+  const APP_IOS = 'https://apps.apple.com/app/id6739498082';
+  const APP_ANDROID = 'https://play.google.com/store/apps/details?id=comb.blackvuec.fleeta';
+  const appLink = () => {
+    const ua = navigator.userAgent || '';
+    if (/android/i.test(ua)) return APP_ANDROID;
+    if (/iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) return APP_IOS;
+    return FLEETA_WEB;
+  };
+  const openUrl = (url) => { window.open(url, '_blank', 'noopener'); };
+
+  // Labels used when Home Assistant has no translation to hand.
+  const STATUS_TEXT = { driving: 'Driving', parked: 'Parked', offline: 'Offline' };
+  const EVENT_TEXT = {
+    parking_impact: 'Parking impact', driving_impact: 'Driving impact', harsh_braking: 'Harsh braking',
+    harsh_acceleration: 'Harsh acceleration', sharp_turn: 'Sharp turn', overspeed: 'Overspeed',
+    speed_limit: 'Over the speed limit', manual: 'Manual recording', drowsy: 'Drowsy driving',
+    distracted: 'Distracted driving', undetected: 'Driver not detected', calling: 'Phone call', smoking: 'Smoking',
+    seatbelt: 'Seatbelt not fastened', geofence_enter: 'Geofence entered', geofence_exit: 'Geofence left',
+    geofence_pass: 'Geofence passed', geofence_speed: 'Geofence speeding', other: 'Other',
+  };
+  const EVENT_ICON = {
+    parking_impact: 'mdi:car-emergency', driving_impact: 'mdi:car-emergency', harsh_braking: 'mdi:car-brake-alert',
+    harsh_acceleration: 'mdi:speedometer', sharp_turn: 'mdi:arrow-u-left-top', overspeed: 'mdi:speedometer-medium',
+    speed_limit: 'mdi:sign-direction-remove', manual: 'mdi:record-rec', geofence_enter: 'mdi:map-marker-check',
+    geofence_exit: 'mdi:map-marker-remove', geofence_pass: 'mdi:map-marker-path', geofence_speed: 'mdi:map-marker-alert',
+  };
+  const SPEED_EVENTS = ['overspeed', 'speed_limit', 'geofence_speed'];
+  const CHANNEL_TEXT = { front: 'Front', rear: 'Rear', interior: 'Inside', option: 'Extra' };
 
   // One shared cache of place names, so several cards and page reloads don't repeat lookups.
   const GEO_KEY = 'fleeta-card-places';
@@ -54,6 +88,11 @@
     }
     if (typeof v === 'string' && (/^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(v) || /^[a-z][a-z-]{1,30}$/.test(v))) return v;
     return null;
+  };
+  // A dashboard page for the Places stopped button, e.g. "/dashboard-home/stops".
+  const toPath = (v) => {
+    const p = String(v == null ? '' : v).trim();
+    return /^\/[A-Za-z0-9_\-./?=&%#]{0,200}$/.test(p) && !p.startsWith('//') ? p : '';
   };
 
   // Street/area and town from OpenStreetMap. Only used when the card is set to "Street and town".
@@ -108,6 +147,61 @@
     const h = Math.floor(n / 60), r = Math.round(n % 60);
     return h + ' h' + (r ? ' ' + r + ' min' : '');
   };
+  // How long something lasted, from milliseconds.
+  const span = (ms) => {
+    const m = Math.max(0, Math.round(ms / 60000));
+    if (m < 1) return 'Under 1 min';
+    if (m < 60) return m + ' min';
+    const h = Math.floor(m / 60), r = m % 60;
+    if (h < 48) return h + ' h' + (r ? ' ' + r + ' min' : '');
+    const d = Math.floor(h / 24), hh = h % 24;
+    return d + ' d' + (hh ? ' ' + hh + ' h' : '');
+  };
+
+  /* ---------- dates, numbers and units in the user's own format ---------- */
+  const lang = (h) => (h && h.locale && h.locale.language) || (h && h.language) || navigator.language || 'en-GB';
+  const hour12 = (h) => {
+    const tf = h && h.locale && h.locale.time_format;
+    return tf === '12' ? true : tf === '24' ? false : undefined;
+  };
+  const clock = (h, d) => {
+    try { return new Intl.DateTimeFormat(lang(h), { hour: '2-digit', minute: '2-digit', hour12: hour12(h) }).format(d); } catch (e) { return d.toTimeString().slice(0, 5); }
+  };
+  const dayStart = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x.getTime(); };
+  const dayName = (h, d) => {
+    const diff = Math.round((dayStart(Date.now()) - dayStart(d)) / 86400000);
+    if (diff === 0) return 'Today';
+    if (diff === 1) return 'Yesterday';
+    try {
+      if (diff > 1 && diff < 7) return new Intl.DateTimeFormat(lang(h), { weekday: 'short' }).format(d);
+      return new Intl.DateTimeFormat(lang(h), { day: 'numeric', month: 'short' }).format(d);
+    } catch (e) { return d.toDateString().slice(0, 10); }
+  };
+  const when = (h, t) => { const d = new Date(t); return isFinite(d) ? dayName(h, d) + ' ' + clock(h, d) : '-'; };
+  const num = (h, n, dp) => {
+    try { return Number(n).toLocaleString(lang(h), { minimumFractionDigits: dp, maximumFractionDigits: dp }); } catch (e) { return Number(n).toFixed(dp); }
+  };
+  const KMH_TO = { mph: 0.621371, 'km/h': 1, 'm/s': 1 / 3.6, kn: 0.539957 };
+  const fromKmh = (kmh, unit) => (KMH_TO[unit] ? Number(kmh) * KMH_TO[unit] : null);
+
+  /* ---------- place names ---------- */
+  const R_EARTH = 6371000;
+  const metres = (aLat, aLon, bLat, bLon) => {
+    const r = Math.PI / 180;
+    const dLat = (bLat - aLat) * r, dLon = (bLon - aLon) * r;
+    const x = Math.sin(dLat / 2) ** 2 + Math.cos(aLat * r) * Math.cos(bLat * r) * Math.sin(dLon / 2) ** 2;
+    return 2 * R_EARTH * Math.asin(Math.min(1, Math.sqrt(x)));
+  };
+
+  /* ---------- small DOM helpers (all text is written as text, never as HTML) ---------- */
+  const mk = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  };
+  const mkIcon = (name, cls) => { const i = document.createElement('ha-icon'); i.setAttribute('icon', name); if (cls) i.className = cls; return i; };
+  const add = (parent, ...kids) => { kids.forEach((k) => { if (k) parent.appendChild(k); }); return parent; };
 
   const CSS = `
   :host{display:block}
@@ -144,10 +238,29 @@
     box-shadow:0 0 10px rgba(70,120,255,.35)}
   .trail button:focus-visible{outline:none;box-shadow:0 0 0 2px #6f95ff}
   .map .none{display:flex;align-items:center;justify-content:center;height:180px;color:#5b6780;font-size:14px}
+  .links{display:grid;gap:10px;margin-top:14px}
+  .links.hide{display:none}
+  .lrow{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;padding:8px;border-radius:18px;
+    background:linear-gradient(160deg,rgba(28,46,96,.85),rgba(16,28,62,.85));border:1px solid rgba(125,155,255,.24);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
+  .lrow.one{grid-template-columns:1fr 2fr}
+  .lh{display:flex;align-items:center;gap:8px;min-width:0;padding-left:6px}
+  .lh ha-icon{flex:none;--mdc-icon-size:26px;color:#5a86ff}
+  .lh span{min-width:0;font-size:15.5px;font-weight:700;line-height:1.15;overflow-wrap:anywhere;
+    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .go{font:inherit;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:58px;padding:6px 4px;
+    border-radius:14px;font-size:13px;font-weight:600;line-height:1.1;color:#e6ecfb;text-align:center;cursor:pointer;
+    background:linear-gradient(160deg,rgba(40,64,128,.9),rgba(20,36,80,.9));border:1px solid rgba(140,170,255,.32)}
+  .go ha-icon{--mdc-icon-size:22px;color:#8fb0ff}
+  .go:hover{border-color:rgba(160,190,255,.55)}
+  .go:focus-visible{outline:none;box-shadow:0 0 0 2px #6f95ff}
+  .go[hidden]{display:none}
   .tiles{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
   .tile{display:flex;align-items:center;gap:12px;min-width:0;padding:14px 16px;border-radius:18px;cursor:pointer;outline:none;
     background:linear-gradient(160deg,rgba(28,46,96,.85),rgba(16,28,62,.85));border:1px solid rgba(125,155,255,.24);
-    box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.05);transition:border-color .15s ease,transform .1s ease}
+  .tile:hover{border-color:rgba(160,190,255,.5)}
+  .tile:active{transform:scale(.985)}
   .tile:focus-visible,.head:focus-visible{box-shadow:0 0 0 2px #6f95ff}
   .tile ha-icon{flex:none;--mdc-icon-size:30px;color:#5a86ff}
   .txt{flex:1;min-width:0;text-align:right}
@@ -155,9 +268,12 @@
   .val.long{font-size:16.5px;line-height:1.15;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
   .lbl{margin-top:2px;font-size:13.5px;color:#9db0da;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .tile.wide{grid-column:1 / -1;padding:10px 16px 10px 10px;gap:14px}
-  .pic{flex:none;width:46%;max-width:220px;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:#0a1228;
+  .pic{position:relative;flex:none;width:46%;max-width:220px;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:#0a1228;
     border:1px solid rgba(125,155,255,.30);box-shadow:0 4px 14px rgba(0,0,0,.35)}
   .pic img{display:block;width:100%;height:100%;object-fit:cover}
+  .pic .expand{position:absolute;right:6px;bottom:6px;width:26px;height:26px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+    background:rgba(0,0,0,.55);border:1px solid rgba(255,255,255,.25)}
+  .pic .expand ha-icon{--mdc-icon-size:18px;color:#fff}
   .tile.wide .ic{flex:none;--mdc-icon-size:30px;color:#5a86ff;margin-left:6px}
   .tile.has-pic .ic{display:none}
   .tile:not(.has-pic) .pic{display:none}
@@ -167,12 +283,110 @@
   @media (max-width:420px){.name{font-size:21px}.val{font-size:18px}.tile{padding:12px}.tile ha-icon{--mdc-icon-size:26px}}
   `;
 
+  // The detail screens open over the whole dashboard, so they live in their own layer on the page.
+  const SHEET_CSS = `
+  :host{all:initial}
+  *{box-sizing:border-box}
+  .wrap{position:fixed;inset:0;z-index:999;font-family:var(--ha-font-family-body,Roboto,"Helvetica Neue",Arial,sans-serif);color:#fff;
+    -webkit-tap-highlight-color:transparent}
+  .scrim{position:absolute;inset:0;background:rgba(2,6,18,.62);opacity:0;transition:opacity .25s ease;touch-action:none}
+  .open .scrim{opacity:1}
+  .sheet{position:absolute;left:0;right:0;bottom:0;height:92vh;height:92dvh;display:flex;flex-direction:column;
+    border-radius:26px 26px 0 0;overflow:hidden;
+    background:radial-gradient(120% 50% at 0% 0%,rgba(70,110,255,.22),rgba(70,110,255,0) 60%),linear-gradient(170deg,#18285a 0%,#0e1834 45%,#0a1228 100%);
+    border-top:1.5px solid rgba(125,155,255,.45);box-shadow:0 -14px 40px rgba(0,0,0,.6);
+    transform:translateY(100%);transition:transform .28s cubic-bezier(.2,.8,.2,1)}
+  .open .sheet{transform:translateY(0)}
+  .sheet.dragging{transition:none}
+  .sheet.dark{height:100vh;height:100dvh;border-radius:0;border-top:0;background:#03050b}
+  .top{flex:none;padding:10px 18px 12px;touch-action:none;cursor:grab;user-select:none}
+  .dark .top{padding-top:max(14px,env(safe-area-inset-top))}
+  .grab{width:42px;height:5px;border-radius:3px;background:rgba(170,190,240,.45);margin:0 auto 12px}
+  .dark .grab{display:none}
+  .sh{display:flex;align-items:center;gap:12px}
+  .bdg{flex:none;width:44px;height:44px;border-radius:13px;display:flex;align-items:center;justify-content:center;
+    background:linear-gradient(160deg,#4b7cff,#1f46c8);border:1px solid rgba(160,190,255,.55);box-shadow:0 0 14px rgba(70,120,255,.45)}
+  .bdg ha-icon{--mdc-icon-size:26px;color:#fff}
+  .st{flex:1;min-width:0}
+  .st .t{font-size:13px;color:#9db0da;letter-spacing:.3px;text-transform:uppercase}
+  .st .v{font-size:20px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .x{flex:none;width:40px;height:40px;border-radius:20px;display:flex;align-items:center;justify-content:center;cursor:pointer;
+    background:rgba(255,255,255,.08);border:1px solid rgba(160,190,255,.25);color:#cfd6e4;padding:0}
+  .x ha-icon{--mdc-icon-size:22px}
+  .x:focus-visible,.act:focus-visible,.seg button:focus-visible{outline:none;box-shadow:0 0 0 2px #6f95ff}
+  .body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+    padding:0 18px calc(24px + env(safe-area-inset-bottom))}
+  .dark .body{padding:0 0 calc(24px + env(safe-area-inset-bottom))}
+  .dark .pad{padding:0 16px}
+  .hero{margin:6px 2px 4px;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+  .hero .big{font-size:46px;font-weight:800;letter-spacing:-.5px;line-height:1}
+  .hero .u{font-size:20px;color:#9db0da;font-weight:600}
+  .sub{font-size:15px;color:#86a6ff;font-weight:500;margin:6px 2px 12px;line-height:1.35}
+  .panel{border-radius:16px;padding:12px 14px;background:linear-gradient(160deg,rgba(28,46,96,.85),rgba(16,28,62,.85));
+    border:1px solid rgba(125,155,255,.24);margin-top:10px}
+  .ph{font-size:12.5px;color:#9db0da;text-transform:uppercase;letter-spacing:.4px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .muted{color:#9db0da;font-size:14px;padding:6px 0}
+  .kv{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+  .k{border-radius:14px;padding:10px 12px;background:rgba(10,20,48,.55);border:1px solid rgba(125,155,255,.18);min-width:0}
+  .k .l{font-size:12px;color:#9db0da}
+  .k .v{font-size:17px;font-weight:700;margin-top:2px;overflow-wrap:anywhere}
+  .tl{position:relative;display:flex;height:16px;border-radius:8px;overflow:hidden;background:#1a2547}
+  .tl span{display:block;height:100%}
+  .tl .s-parked{background:#3a4e86}.tl .s-driving{background:linear-gradient(90deg,#35c47c,#2fd3a0)}
+  .tl .s-offline{background:#5d6378}.tl .s-none{background:transparent}
+  .axis{display:flex;justify-content:space-between;font-size:11px;color:#8ea0c8;margin-top:5px}
+  .axis.abs{position:relative;display:block;height:14px}
+  .axis.abs span{position:absolute;top:0;white-space:nowrap}
+  .leg{display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:#b9c6e6;margin-top:8px}
+  .leg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+  .it{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid rgba(125,155,255,.14)}
+  .it:first-of-type{border-top:0}
+  .it ha-icon{flex:none;--mdc-icon-size:20px;color:#5a86ff}
+  .it .a{flex:1;min-width:0;font-size:14px}
+  .it .a small{display:block;color:#9db0da;font-size:12px;margin-top:1px}
+  .it .b{flex:none;font-size:14px;font-weight:700}
+  .acts{display:flex;gap:10px;margin-top:14px}
+  .act{font:inherit;flex:1;display:flex;align-items:center;justify-content:center;gap:8px;min-height:46px;padding:6px 10px;border-radius:14px;
+    font-size:14px;font-weight:600;color:#e6ecfb;cursor:pointer;
+    background:linear-gradient(160deg,rgba(40,64,128,.9),rgba(20,36,80,.9));border:1px solid rgba(140,170,255,.32)}
+  .act.pri{background:linear-gradient(160deg,#4b7cff,#1f46c8);border-color:rgba(160,190,255,.55);color:#fff}
+  .act ha-icon{--mdc-icon-size:20px}
+  .seg{display:flex;gap:4px}
+  .seg button{font:inherit;font-size:12px;font-weight:600;padding:5px 9px;border-radius:10px;cursor:pointer;color:#cfd6e4;
+    background:rgba(10,20,48,.55);border:1px solid rgba(125,155,255,.24);text-transform:none;letter-spacing:0}
+  .seg button.on{color:#fff;background:linear-gradient(160deg,#4b7cff,#1f46c8);border-color:rgba(160,190,255,.55)}
+  .chart{position:relative;height:120px}
+  .chart svg{display:block;width:100%;height:100%}
+  .chart .dot{position:absolute;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;background:#ffb300;border:1.5px solid #fff}
+  .mapbox{margin-top:10px;border-radius:14px;overflow:hidden;background:#dfe6ee;min-height:120px;box-shadow:0 0 0 1px rgba(140,165,255,.25);
+    --ha-card-border-radius:14px;--ha-card-border-width:0;--ha-card-box-shadow:none;--ha-card-background:transparent}
+  .mapbox .none{display:flex;align-items:center;justify-content:center;height:160px;color:#5b6780;font-size:14px}
+  .zoom{position:relative;overflow:hidden;background:#000;touch-action:pan-y;cursor:zoom-in}
+  .zoom.zoomed{cursor:grab}
+  .zoom img{display:block;width:100%;height:auto;max-height:70vh;object-fit:contain;transform-origin:50% 50%;will-change:transform;user-select:none;-webkit-user-drag:none}
+  .zoom .hint{position:absolute;right:10px;bottom:10px;font-size:12px;padding:4px 9px;border-radius:10px;background:rgba(0,0,0,.6);color:#cfd6e4;pointer-events:none}
+  .zoom.zoomed .hint{display:none}
+  .nopic{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;height:180px;color:#8ea0c8;font-size:14px;background:#070b16}
+  .nopic ha-icon{--mdc-icon-size:40px;color:#3a4e86}
+  @media (min-width:700px){
+    .sheet{left:50%;top:50%;bottom:auto;right:auto;width:min(540px,92vw);height:auto;max-height:86vh;border-radius:22px;
+      border:1.5px solid rgba(125,155,255,.45);transform:translate(-50%,-46%);opacity:0;transition:transform .22s ease,opacity .22s ease}
+    .open .sheet{transform:translate(-50%,-50%);opacity:1}
+    .sheet.dark{width:min(920px,94vw);height:auto;max-height:92vh;border-radius:22px;border:1px solid rgba(125,155,255,.3)}
+    .top{cursor:default}
+    .grab{display:none}
+  }
+  @media (prefers-reduced-motion:reduce){.sheet,.scrim{transition:none}}
+  `;
+
   class FleetaCard extends HTMLElement {
     constructor() {
       super();
       this.attachShadow({ mode: 'open' });
       this._config = null;
       this._mapCfg = '';
+      this._hist = {};
+      this._sheet = null;
     }
 
     static getStubConfig(hass) {
@@ -191,6 +405,8 @@
         trail_color: 'Route colour',
         trail_buttons: 'Show route trail buttons on the card',
         show_map: 'Show the map',
+        show_links: 'Show the Footage and FLEETA app buttons',
+        places_path: 'Places stopped page',
       };
       const HELP = {
         place: 'Street and town looks the position up on OpenStreetMap, so the position is sent to them.',
@@ -198,6 +414,8 @@
         trail_color: 'Colours the route and the car marker. Leave unset for Home Assistant\'s own colour.',
         trail_buttons: 'Off, 1h, 6h, 12h, 24h, 3d and 7d buttons under the map. A period picked there is kept on that device.',
         map_style: 'Needs Home Assistant 2026.11 or newer. Neon needs 2026.12 and is always dark.',
+        show_links: 'Live and Recorded open the FLEETA website. FLEETA app opens the App Store on iPhone and Google Play on Android.',
+        places_path: 'A dashboard page for the Places stopped button, for example /dashboard-home/stops. Leave empty to hide that button.',
       };
       return {
         schema: [
@@ -227,6 +445,8 @@
           { name: 'trail_color', selector: { color_rgb: {} } },
           { name: 'trail_buttons', selector: { boolean: {} } },
           { name: 'show_map', selector: { boolean: {} } },
+          { name: 'show_links', selector: { boolean: {} } },
+          { name: 'places_path', selector: { text: {} } },
         ],
         computeLabel: (s) => LABELS[s.name],
         computeHelper: (s) => HELP[s.name],
@@ -250,20 +470,27 @@
       if (!MAP_STYLES.includes(c.map_style)) c.map_style = 'default';
       c.trail_color = toColour(c.trail_color);
       c.trail_buttons = c.trail_buttons !== false;
+      c.show_links = c.show_links !== false;
+      c.places_path = toPath(c.places_path);
       this._config = c;
       this._built = false;
       this._mapCfg = '';
       this._map = null;
       this._trailPick = trailRead(c);
+      this._closeSheet(true);
       if (this._hass) this._render(true);
     }
 
     set hass(h) {
       this._hass = h;
       this._render(false);
+      this._sheetHass();
     }
 
-    getCardSize() { return this._config && this._config.show_map === false ? 4 : 9; }
+    getCardSize() {
+      const c = this._config || DEFAULTS;
+      return (c.show_map === false ? 4 : 9) + (c.show_links === false ? 0 : 3);
+    }
     getGridOptions() { return { columns: 12, min_columns: 6, rows: 'auto' }; }
 
     connectedCallback() {
@@ -271,7 +498,11 @@
       // keep "5 min ago" style times fresh
       this._timer = setInterval(() => this._render(true), 30000);
     }
-    disconnectedCallback() { clearInterval(this._timer); this._timer = null; }
+    disconnectedCallback() {
+      clearInterval(this._timer);
+      this._timer = null;
+      this._closeSheet(true);
+    }
 
     /* ---------- finding the car's entities ---------- */
     _tracker() {
@@ -309,6 +540,68 @@
       return out;
     }
 
+    /* ---------- wording, with fallbacks when Home Assistant has no translation ---------- */
+    _fmt(s) {
+      const h = this._hass;
+      try { return h.formatEntityState ? h.formatEntityState(s) : s.state; } catch (e) { return s.state; }
+    }
+    // Home Assistant's own (translated) wording for a state, or ours when it has none.
+    _tr(entityKey, state, fallback) {
+      const h = this._hass;
+      const base = this._ids && this._ids[entityKey] && h.states[this._ids[entityKey]];
+      if (base && h.formatEntityState) {
+        try {
+          const t = h.formatEntityState(Object.assign({}, base, { state }));
+          if (t && t !== state) return clean(t);
+        } catch (e) { /* fall back */ }
+      }
+      return fallback;
+    }
+    _statusText(state) {
+      return this._tr('status', state, STATUS_TEXT[state] || words(state) || '-');
+    }
+    _zoneText(state) {
+      const h = this._hass;
+      if (BAD.includes(state) || state == null) return 'Unknown place';
+      if (state === 'home') return this._tr('tracker', state, clean(((h.states['zone.home'] || {}).attributes || {}).friendly_name) || 'Home');
+      if (state === 'not_home') return this._tr('tracker', state, 'Away');
+      return clean(state);
+    }
+    _stopName(state) {
+      return state === 'not_home' ? 'Unnamed stop' : this._zoneText(state);
+    }
+    _eventText(type) {
+      const h = this._hass;
+      const ev = this._ids && this._ids.event && h.states[this._ids.event];
+      if (ev && h.formatEntityAttributeValue) {
+        try {
+          const t = h.formatEntityAttributeValue(Object.assign({}, ev, { attributes: Object.assign({}, ev.attributes, { event_type: type }) }), 'event_type');
+          if (t && t !== type) return clean(t);
+        } catch (e) { /* fall back */ }
+      }
+      return EVENT_TEXT[type] || clean(words(type)) || 'Event';
+    }
+    _zoneAt(lat, lon) {
+      const h = this._hass;
+      if (!isFinite(lat) || !isFinite(lon) || lat === null || lon === null) return null;
+      let best = null;
+      Object.keys(h.states).forEach((id) => {
+        if (!id.startsWith('zone.')) return;
+        const a = h.states[id].attributes || {};
+        if (!isFinite(a.latitude) || !isFinite(a.longitude)) return;
+        const r = Number(a.radius) || 0;
+        if (metres(lat, lon, a.latitude, a.longitude) <= r && (!best || r < best.r)) best = { r, name: clean(a.friendly_name) || words(id.slice(5)) };
+      });
+      return best ? best.name : null;
+    }
+    // Distance and speed values, rounded the way a person would say them.
+    _numText(s, dp) {
+      const n = Number(s && s.state);
+      const unit = (s && s.attributes && s.attributes.unit_of_measurement) || '';
+      if (!isFinite(n)) return this._fmt(s);
+      return num(this._hass, n, dp) + (unit ? ' ' + unit : '');
+    }
+
     /* ---------- building ---------- */
     _build() {
       this._built = true;
@@ -326,12 +619,24 @@
         </div>
         <div class="map"></div>
         <div class="trail" role="group" aria-label="Route trail"><span class="lab">Route trail</span></div>
+        <div class="links">
+          <div class="lrow l-foot">
+            <div class="lh"><ha-icon icon="mdi:video"></ha-icon><span>Footage</span></div>
+            <button class="go" type="button" data-go="live" title="Open the FLEETA website"><ha-icon icon="mdi:video-outline"></ha-icon>Live</button>
+            <button class="go" type="button" data-go="recorded" title="Open the FLEETA website"><ha-icon icon="mdi:movie-open-outline"></ha-icon>Recorded</button>
+          </div>
+          <div class="lrow l-car">
+            <div class="lh"><ha-icon icon="mdi:map-marker-multiple"></ha-icon><span class="lname"></span></div>
+            <button class="go" type="button" data-go="places"><ha-icon icon="mdi:map-marker-outline"></ha-icon>Places stopped</button>
+            <button class="go" type="button" data-go="app"><ha-icon icon="mdi:cellphone"></ha-icon>FLEETA app</button>
+          </div>
+        </div>
         <div class="tiles">
-          <div class="tile t-status" role="button" tabindex="0"><ha-icon icon="mdi:car-brake-parking"></ha-icon><div class="txt"><div class="val"></div><div class="lbl">Status</div></div></div>
-          <div class="tile t-speed" role="button" tabindex="0"><ha-icon icon="mdi:speedometer"></ha-icon><div class="txt"><div class="val"></div><div class="lbl">Speed</div></div></div>
-          <div class="tile t-gps" role="button" tabindex="0"><ha-icon icon="mdi:crosshairs-gps"></ha-icon><div class="txt"><div class="val"></div><div class="lbl">Last GPS fix</div></div></div>
-          <div class="tile t-trip" role="button" tabindex="0"><ha-icon icon="mdi:map-marker-distance"></ha-icon><div class="txt"><div class="val"></div><div class="lbl"></div></div></div>
-          <div class="tile wide t-event" role="button" tabindex="0"><div class="pic"><img alt="Dashcam picture of the last event"></div><ha-icon class="ic" icon="mdi:cctv"></ha-icon><div class="txt"><div class="val"></div><div class="lbl"></div></div></div>
+          <div class="tile t-status" role="button" tabindex="0" aria-haspopup="dialog"><ha-icon icon="mdi:car-brake-parking"></ha-icon><div class="txt"><div class="val"></div><div class="lbl">Status</div></div></div>
+          <div class="tile t-speed" role="button" tabindex="0" aria-haspopup="dialog"><ha-icon icon="mdi:speedometer"></ha-icon><div class="txt"><div class="val"></div><div class="lbl">Speed</div></div></div>
+          <div class="tile t-gps" role="button" tabindex="0" aria-haspopup="dialog"><ha-icon icon="mdi:crosshairs-gps"></ha-icon><div class="txt"><div class="val"></div><div class="lbl">Last GPS fix</div></div></div>
+          <div class="tile t-trip" role="button" tabindex="0" aria-haspopup="dialog"><ha-icon icon="mdi:map-marker-distance"></ha-icon><div class="txt"><div class="val"></div><div class="lbl"></div></div></div>
+          <div class="tile wide t-event" role="button" tabindex="0" aria-haspopup="dialog"><div class="pic"><img alt="Dashcam picture of the last event"><span class="expand"><ha-icon icon="mdi:arrow-expand"></ha-icon></span></div><ha-icon class="ic" icon="mdi:cctv"></ha-icon><div class="txt"><div class="val"></div><div class="lbl"></div></div></div>
         </div>
         <div class="msg" hidden></div>
         <div class="ver"></div>`;
@@ -340,24 +645,31 @@
       q('.ver').textContent = 'FLEETA Car v' + VERSION;
       this._el = {
         card, head: q('.head'), name: q('.name'), place: q('.place'), pill: q('.pill'), pillIcon: q('.pill ha-icon'), pillTxt: q('.pill span'),
-        map: q('.map'), trail: q('.trail'), tiles: q('.tiles'), msg: q('.msg'), ver: q('.ver'),
+        map: q('.map'), trail: q('.trail'), links: q('.links'), lname: q('.lname'), carRow: q('.l-car'), tiles: q('.tiles'), msg: q('.msg'), ver: q('.ver'),
+        places: q('[data-go="places"]'),
         status: q('.t-status'), statusIcon: q('.t-status ha-icon'), statusVal: q('.t-status .val'),
         speed: q('.t-speed'), speedIcon: q('.t-speed ha-icon'), speedVal: q('.t-speed .val'), speedLbl: q('.t-speed .lbl'),
         gps: q('.t-gps'), gpsVal: q('.t-gps .val'),
         trip: q('.t-trip'), tripVal: q('.t-trip .val'), tripLbl: q('.t-trip .lbl'),
         event: q('.t-event'), eventIcon: q('.t-event .ic'), eventVal: q('.t-event .val'), eventLbl: q('.t-event .lbl'), eventImg: q('.t-event img'),
       };
-      const open = (key) => () => { const id = this._ids && this._ids[key]; if (id) this._moreInfo(id); };
-      const bind = (node, key) => {
-        node.addEventListener('click', open(key));
-        node.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(key)(); } });
+      const bind = (node, fn) => {
+        node.addEventListener('click', fn);
+        node.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fn(); } });
       };
-      bind(this._el.head, 'tracker');
-      bind(this._el.status, 'status');
-      bind(this._el.speed, 'speed');
-      bind(this._el.gps, 'gps');
-      bind(this._el.trip, 'trip');
-      bind(this._el.event, 'eventTap');
+      bind(this._el.head, () => { const id = this._ids && this._ids.tracker; if (id) this._moreInfo(id); });
+      bind(this._el.status, () => this._openSheet('status', this._el.status));
+      bind(this._el.gps, () => this._openSheet('status', this._el.gps));
+      bind(this._el.speed, () => this._openSheet('speed', this._el.speed));
+      bind(this._el.trip, () => this._openSheet('trip', this._el.trip));
+      bind(this._el.event, () => this._openSheet('event', this._el.event));
+      card.querySelectorAll('.go').forEach((b) => b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const go = b.getAttribute('data-go');
+        if (go === 'live' || go === 'recorded') openUrl(FLEETA_WEB);
+        else if (go === 'app') openUrl(appLink());
+        else if (go === 'places' && this._config.places_path) this._navigate(this._config.places_path);
+      }));
       this._el.trailBtns = TRAIL_CHOICES.map(([h, label]) => {
         const b = document.createElement('button');
         b.type = 'button';
@@ -394,22 +706,39 @@
     _moreInfo(entityId) {
       this.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId }, bubbles: true, composed: true }));
     }
+    // From a detail screen: close it first, so Home Assistant's own window is not hidden behind it.
+    _sheetMoreInfo(entityId) {
+      if (!entityId) return;
+      this._closeSheet(true);
+      this._moreInfo(entityId);
+    }
+    _navigate(path) {
+      if (!toPath(path)) return;
+      window.history.pushState(null, '', path);
+      window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } }));
+    }
+
+    _mapConfig(trackerId, hours, zoom) {
+      const c = this._config;
+      const cfg = {
+        type: 'map',
+        entities: [Object.assign({ entity: trackerId, label_mode: 'icon' }, c.trail_color ? { color: c.trail_color } : {})],
+        hours_to_show: hours,
+        theme_mode: c.map_theme,
+        default_zoom: zoom,
+        auto_fit: true,
+        aspect_ratio: '16:10',
+      };
+      if (c.map_style !== 'default') cfg.map_style = c.map_style;
+      return cfg;
+    }
 
     async _ensureMap(trackerId) {
       const c = this._config;
       const box = this._el.map;
       box.classList.toggle('hide', c.show_map === false);
       if (c.show_map === false) return;
-      const cfg = {
-        type: 'map',
-        entities: [Object.assign({ entity: trackerId, label_mode: 'icon' }, c.trail_color ? { color: c.trail_color } : {})],
-        hours_to_show: this._trailHours(),
-        theme_mode: c.map_theme,
-        default_zoom: 15,
-        auto_fit: true,
-        aspect_ratio: '16:10',
-      };
-      if (c.map_style !== 'default') cfg.map_style = c.map_style;
+      const cfg = this._mapConfig(trackerId, this._trailHours(), 15);
       const key = JSON.stringify(cfg);
       if (key === this._mapCfg) { if (this._map) this._map.hass = this._hass; return; }
       this._mapCfg = key;
@@ -437,12 +766,12 @@
       const el = this._el;
       const trackerId = this._tracker();
       if (!trackerId) {
-        el.head.hidden = true; el.map.hidden = true; el.trail.hidden = true; el.tiles.hidden = true;
+        el.head.hidden = true; el.map.hidden = true; el.trail.hidden = true; el.tiles.hidden = true; el.links.hidden = true;
         el.msg.hidden = false;
         el.msg.textContent = 'No FLEETA car found. Add the FLEETA integration, then pick your car in this card\'s settings.';
         return;
       }
-      el.head.hidden = false; el.map.hidden = false; el.trail.hidden = false; el.tiles.hidden = false; el.msg.hidden = true;
+      el.head.hidden = false; el.map.hidden = false; el.trail.hidden = false; el.tiles.hidden = false; el.links.hidden = false; el.msg.hidden = true;
       const ids = this._related(trackerId);
       ids.tracker = trackerId;
       this._ids = ids;
@@ -456,26 +785,33 @@
 
       const st = (k) => (ids[k] ? h.states[ids[k]] : null);
       const ok = (s) => !!s && !BAD.includes(s.state);
-      const fmt = (s) => { try { return h.formatEntityState ? h.formatEntityState(s) : s.state; } catch (e) { return s.state; } };
       const tracker = st('tracker');
 
       // header
       const dev = ids.device;
       const name = clean(this._config.name) || clean(dev && (dev.name_by_user || dev.name)) || clean(tracker.attributes.friendly_name) || 'Car';
       el.name.textContent = name;
-      this._drawPlace(tracker, ok, fmt);
       const status = st('status');
+      this._statusLine = ok(status) ? this._statusText(status.state) : '';
+      this._drawPlace(tracker, ok);
       const conn = st('conn');
       const online = conn ? conn.state === 'on' : (ok(status) && status.state !== 'offline');
       el.pill.classList.toggle('off', !online);
       el.pillIcon.setAttribute('icon', online ? 'mdi:cloud-check-outline' : 'mdi:cloud-off-outline');
       el.pillTxt.textContent = online ? 'Online' : 'Offline';
 
+      // Footage and FLEETA app buttons
+      const c = this._config;
+      el.links.classList.toggle('hide', !c.show_links);
+      el.lname.textContent = name;
+      el.places.hidden = !c.places_path;
+      el.carRow.classList.toggle('one', !c.places_path);
+
       // tiles
-      el.statusVal.textContent = ok(status) ? fmt(status) : '-';
+      el.statusVal.textContent = ok(status) ? this._statusText(status.state) : '-';
       el.statusIcon.setAttribute('icon', !ok(status) ? 'mdi:car-info' : status.state === 'driving' ? 'mdi:car-arrow-right' : status.state === 'offline' ? 'mdi:car-off' : 'mdi:car-brake-parking');
       const speed = st('speed');
-      el.speedVal.textContent = ok(speed) ? fmt(speed) : '-';
+      el.speedVal.textContent = ok(speed) ? this._numText(speed, 0) : '-';
       // While driving, the speed tile shows which way the car is heading.
       const heading = Number((tracker.attributes || {}).heading);
       const driving = ok(status) && status.state === 'driving' && tracker.attributes.heading != null && isFinite(heading);
@@ -489,7 +825,7 @@
 
       const trip = st('trip');
       el.trip.hidden = !ids.trip;
-      el.tripVal.textContent = ok(trip) ? fmt(trip) : '-';
+      el.tripVal.textContent = ok(trip) ? this._numText(trip, 1) : '-';
       const tripTime = ok(trip) ? mins(trip.attributes.duration_minutes) : '';
       el.tripLbl.textContent = 'Last trip' + (tripTime ? ' · ' + tripTime : '');
 
@@ -498,27 +834,33 @@
       [el.statusVal, el.speedVal, el.gpsVal, el.tripVal, el.eventVal].forEach((v) => v.classList.toggle('long', v.textContent.length > 12));
     }
 
-    _drawEvent(ev, pic, ok) {
+    // The latest event's picture, only when it belongs to that event.
+    _picture() {
       const h = this._hass;
-      const el = this._el;
+      const ids = this._ids || {};
+      const ev = ids.event && h.states[ids.event];
+      const pic = ids.picture && h.states[ids.picture];
+      const ok = (s) => !!s && !BAD.includes(s.state);
       const evId = ok(ev) ? ev.attributes.event_id : null;
       const pa = (pic && pic.attributes) || {};
       const src = typeof pa.entity_picture === 'string' && pa.entity_picture.startsWith('/api/image_proxy/') ? pa.entity_picture : '';
-      // Only show the picture when it belongs to the latest event.
-      const showPic = !!src && ok(pic) && (!evId || pa.event_id === evId);
-      el.event.classList.toggle('has-pic', showPic);
-      el.eventIcon.style.display = showPic ? 'none' : '';
-      if (showPic && el.eventImg.getAttribute('src') !== src) el.eventImg.setAttribute('src', src);
-      if (!showPic && el.eventImg.hasAttribute('src')) el.eventImg.removeAttribute('src');
-      this._ids.eventTap = showPic ? this._ids.picture : this._ids.event;
+      return !!src && ok(pic) && (!evId || pa.event_id === evId) ? src : '';
+    }
+
+    _drawEvent(ev, pic, ok) {
+      const el = this._el;
+      const src = this._picture();
+      const pa = (pic && pic.attributes) || {};
+      el.event.classList.toggle('has-pic', !!src);
+      el.eventIcon.style.display = src ? 'none' : '';
+      if (src && el.eventImg.getAttribute('src') !== src) el.eventImg.setAttribute('src', src);
+      if (!src && el.eventImg.hasAttribute('src')) el.eventImg.removeAttribute('src');
 
       if (ok(ev) && ev.attributes.event_type) {
-        let label = ev.attributes.event_type;
-        try { if (h.formatEntityAttributeValue) label = h.formatEntityAttributeValue(ev, 'event_type'); } catch (e) { /* keep raw */ }
-        el.eventVal.textContent = clean(label);
+        el.eventVal.textContent = this._eventText(ev.attributes.event_type);
         el.eventLbl.textContent = 'Last event · ' + ago(ev.state);
-      } else if (showPic && pa.event_type) {
-        el.eventVal.textContent = clean(words(pa.event_type));
+      } else if (src && pa.event_type) {
+        el.eventVal.textContent = this._eventText(pa.event_type);
         el.eventLbl.textContent = 'Last event' + (pa.occurred_at ? ' · ' + ago(pa.occurred_at) : '');
       } else {
         el.eventVal.textContent = 'None yet';
@@ -526,29 +868,851 @@
       }
     }
 
-    _drawPlace(tracker, ok, fmt) {
-      const el = this._el;
-      if (!ok(tracker)) { el.place.textContent = 'Position unknown'; return; }
+    _paintSub() {
+      const parts = [this._statusLine, this._placeLine].filter((x) => x);
+      this._el.place.textContent = parts.join(' · ');
+    }
+
+    _drawPlace(tracker, ok) {
+      this._placeLine = this._placeText(tracker, ok);
+      this._paintSub();
+    }
+
+    _placeText(tracker, ok) {
+      if (!ok(tracker)) return 'Position unknown';
       const a = tracker.attributes || {};
-      const zoneText = clean(fmt(tracker));
+      const zoneText = this._zoneText(tracker.state);
       // In a zone (Home, Work...) the zone name always wins.
-      if (this._config.place !== 'address' || tracker.state !== 'not_home' || !isFinite(a.latitude) || !isFinite(a.longitude)) {
-        el.place.textContent = zoneText;
-        return;
-      }
+      if (this._config.place !== 'address' || tracker.state !== 'not_home' || !isFinite(a.latitude) || !isFinite(a.longitude)) return zoneText;
       const lat = Number(a.latitude), lon = Number(a.longitude);
       const key = lat.toFixed(3) + ',' + lon.toFixed(3);
       const known = geoMem.get(key) || geoRead()[key];
-      if (known) { el.place.textContent = known; return; }
-      if (!el.place.textContent) el.place.textContent = zoneText;
-      if (this._looking === key) return;
-      this._looking = key;
-      lookupPlace(lat, lon).then((text) => {
-        if (this._looking === key) this._looking = null;
-        const cur = this._hass && this._ids && this._hass.states[this._ids.tracker];
-        const ca = (cur && cur.attributes) || {};
-        if (text && isFinite(ca.latitude) && Number(ca.latitude).toFixed(3) + ',' + Number(ca.longitude).toFixed(3) === key) el.place.textContent = text;
+      if (known) return known;
+      if (this._looking !== key) {
+        this._looking = key;
+        lookupPlace(lat, lon).then((text) => {
+          if (this._looking === key) this._looking = null;
+          const cur = this._hass && this._ids && this._hass.states[this._ids.tracker];
+          const ca = (cur && cur.attributes) || {};
+          if (text && isFinite(ca.latitude) && Number(ca.latitude).toFixed(3) + ',' + Number(ca.longitude).toFixed(3) === key) {
+            this._placeLine = text;
+            this._paintSub();
+          }
+        });
+      }
+      return this._placeLine && this._placeLine !== 'Position unknown' ? this._placeLine : zoneText;
+    }
+
+    /* ======================================================================
+     * Detail screens
+     * ==================================================================== */
+
+    // History from Home Assistant's recorder, kept for a minute so reopening a screen is instant.
+    async _history(entityIds, startMs, endMs, withAttrs) {
+      const h = this._hass;
+      const ids = entityIds.filter((x) => x);
+      if (!ids.length || !h || !h.callWS) return {};
+      const key = ids.join(',') + '|' + Math.floor(startMs / 60000) + '|' + (endMs ? Math.floor(endMs / 60000) : 'now') + '|' + (withAttrs ? 1 : 0);
+      const hit = this._hist[key];
+      if (hit && Date.now() - hit.at < 60000) return hit.data;
+      const msg = {
+        type: 'history/history_during_period',
+        start_time: new Date(startMs).toISOString(),
+        entity_ids: ids,
+        minimal_response: !withAttrs,
+        no_attributes: !withAttrs,
+        significant_changes_only: false,
+      };
+      if (endMs) msg.end_time = new Date(endMs).toISOString();
+      const raw = (await h.callWS(msg)) || {};
+      const data = {};
+      ids.forEach((id) => {
+        data[id] = (raw[id] || []).map((x) => ({
+          s: x.s != null ? x.s : x.state,
+          a: x.a || x.attributes || {},
+          t: (x.lc != null ? x.lc : x.lu != null ? x.lu : Date.parse(x.last_changed) / 1000) * 1000,
+        })).filter((r) => isFinite(r.t));
       });
+      this._hist[key] = { at: Date.now(), data };
+      const keys = Object.keys(this._hist);
+      if (keys.length > 30) delete this._hist[keys[0]];
+      return data;
+    }
+
+    // Rows of states into [{s, from, to}] stretches. Short gaps while Home Assistant restarts are joined up.
+    _stretches(rows, start, end) {
+      const out = [];
+      rows.forEach((r) => {
+        const t = Math.max(r.t, start);
+        const last = out[out.length - 1];
+        if (last && last.s === r.s) return;
+        if (last) last.to = t;
+        out.push({ s: r.s, from: t, to: end });
+      });
+      const kept = out.filter((x, i) => !(BAD.includes(x.s) && x.to - x.from < 20 * 60000 && i > 0 && i < out.length - 1));
+      const joined = [];
+      kept.forEach((x) => {
+        const last = joined[joined.length - 1];
+        if (last && last.s === x.s) last.to = x.to;
+        else joined.push(Object.assign({}, x));
+      });
+      joined.forEach((x, i) => { if (joined[i + 1]) x.to = joined[i + 1].from; });
+      return joined;
+    }
+
+    _stateAt(stretches, t) {
+      const s = stretches.find((x) => x.from <= t && t < x.to);
+      return s ? s.s : null;
+    }
+
+    _openSheet(kind, from) {
+      if (!this._hass || !this._ids) return;
+      this._closeSheet(true);
+      const host = document.createElement('div');
+      host.setAttribute('data-fleeta-sheet', kind);
+      const root = host.attachShadow({ mode: 'open' });
+      const style = document.createElement('style');
+      style.textContent = SHEET_CSS;
+      const wrap = mk('div', 'wrap');
+      const scrim = mk('div', 'scrim');
+      const sheet = mk('div', 'sheet' + (kind === 'event' ? ' dark' : ''));
+      sheet.setAttribute('role', 'dialog');
+      sheet.setAttribute('aria-modal', 'true');
+      const top = mk('div', 'top');
+      const grab = mk('div', 'grab');
+      const sh = mk('div', 'sh');
+      const bdg = add(mk('div', 'bdg'), mkIcon('mdi:car'));
+      const st = mk('div', 'st');
+      const tTitle = mk('div', 't');
+      const tValue = mk('div', 'v');
+      add(st, tTitle, tValue);
+      const x = mk('button', 'x');
+      x.type = 'button';
+      x.setAttribute('aria-label', 'Close');
+      add(x, mkIcon('mdi:close'));
+      add(sh, bdg, st, x);
+      add(top, grab, sh);
+      const body = mk('div', 'body');
+      add(sheet, top, body);
+      add(wrap, scrim, sheet);
+      root.append(style, wrap);
+      document.body.appendChild(host);
+
+      const s = { kind, host, wrap, sheet, body, bdg, tTitle, tValue, from, data: {}, sig: null, mapEl: null, range: 'trip' };
+      this._sheet = s;
+      const close = () => this._closeSheet(false);
+      x.addEventListener('click', close);
+      scrim.addEventListener('click', close);
+      // The page behind stays still while a screen is open.
+      [scrim, top].forEach((n) => {
+        n.addEventListener('wheel', (e) => e.preventDefault(), { passive: false });
+        n.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+      });
+      s.onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+      document.addEventListener('keydown', s.onKey);
+      this._dragToClose(s, top);
+
+      this._fillSheet(true);
+      requestAnimationFrame(() => requestAnimationFrame(() => wrap.classList.add('open')));
+      // Keyboard users land on the close button; on touch screens nothing is highlighted.
+      const touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+      if (!touch) setTimeout(() => { try { x.focus({ preventScroll: true }); } catch (e) { /* old browser */ } }, 60);
+      this._loadSheet(s);
+    }
+
+    // Swipe down on the top of a screen to close it. Scrolling the content never closes it.
+    _dragToClose(s, top) {
+      let startY = null, dy = 0, id = null;
+      top.addEventListener('pointerdown', (e) => {
+        if (e.target.closest && e.target.closest('.x')) return;
+        if (window.matchMedia && window.matchMedia('(min-width:700px)').matches) return;
+        startY = e.clientY; dy = 0; id = e.pointerId;
+        try { top.setPointerCapture(id); } catch (err) { /* ignore */ }
+        s.sheet.classList.add('dragging');
+      });
+      top.addEventListener('pointermove', (e) => {
+        if (startY == null || e.pointerId !== id) return;
+        dy = Math.max(0, e.clientY - startY);
+        s.sheet.style.transform = 'translateY(' + dy + 'px)';
+      });
+      const end = (e) => {
+        if (startY == null || (e && e.pointerId !== id)) return;
+        startY = null;
+        s.sheet.classList.remove('dragging');
+        s.sheet.style.transform = '';
+        if (dy > 90) this._closeSheet(false);
+      };
+      top.addEventListener('pointerup', end);
+      top.addEventListener('pointercancel', end);
+    }
+
+    _closeSheet(now) {
+      const s = this._sheet;
+      if (!s) return;
+      this._sheet = null;
+      document.removeEventListener('keydown', s.onKey);
+      const gone = () => { if (s.host.parentNode) s.host.parentNode.removeChild(s.host); };
+      if (now) gone();
+      else {
+        s.wrap.classList.remove('open');
+        setTimeout(gone, 300);
+        if (s.from && s.from.isConnected) { try { s.from.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
+      }
+    }
+
+    // Fetch what the open screen needs from history, then draw it again.
+    async _loadSheet(s) {
+      const ids = this._ids;
+      const now = Date.now();
+      const week = now - 7 * 86400000;
+      const today = dayStart(now);
+      const h = this._hass;
+      const trip = ids.trip && h.states[ids.trip];
+      const ta = (trip && trip.attributes) || {};
+      const tStart = Date.parse(ta.started_at);
+      const tEnd = Date.parse(ta.ended_at) || now;
+      const jobs = [];
+      const want = (name, p) => jobs.push(p.then((d) => { s.data[name] = d; }).catch(() => { s.data[name] = null; }));
+      if (s.kind === 'status') {
+        want('status', this._history([ids.status], week, null, false));
+        want('tracker', this._history([ids.tracker], Math.min(today, now - 3 * 3600000) - 3600000, null, false));
+      } else if (s.kind === 'speed') {
+        if (isFinite(tStart)) {
+          want('speedTrip', this._history([ids.speed], tStart - 120000, tEnd + 120000, false));
+          want('tripStatus', this._history([ids.status], tStart - 60000, tEnd + 60000, false));
+        }
+        want('speed6h', this._history([ids.speed], now - 6 * 3600000, null, false));
+        want('trips', this._history([ids.trip], week, null, true));
+        want('events', this._history([ids.event], week, null, true));
+      } else if (s.kind === 'trip') {
+        want('trips', this._history([ids.trip], week, null, true));
+        if (isFinite(tStart)) {
+          want('speedTrip', this._history([ids.speed], tStart - 120000, tEnd + 120000, false));
+          want('tripStatus', this._history([ids.status], tStart - 60000, tEnd + 60000, false));
+          want('tripPlace', this._history([ids.tracker], tStart - 1800000, tEnd + 600000, false));
+        }
+      } else if (s.kind === 'event') {
+        want('events', this._history([ids.event], week, null, true));
+        // Where the car was when the event happened, if FLEETA sent no position with it.
+        const ev = ids.event && h.states[ids.event];
+        const ea = (ev && ev.attributes) || {};
+        const et = Date.parse(ea.occurred_at) || Date.parse(ev && ev.state);
+        if (ea.latitude == null && isFinite(et)) want('evPlace', this._history([ids.tracker], et - 1800000, Math.min(now, et + 300000), false));
+      }
+      await Promise.all(jobs);
+      if (this._sheet === s) { s.loaded = true; this._fillSheet(true); }
+    }
+
+    // Keep an open screen up to date when the car's entities change.
+    _sheetHass() {
+      const s = this._sheet;
+      if (!s || !this._ids) return;
+      if (s.mapEl) s.mapEl.hass = this._hass;
+      this._fillSheet(false);
+    }
+
+    _fillSheet(force) {
+      const s = this._sheet;
+      const h = this._hass;
+      if (!s || !h || !this._ids) return;
+      const ids = this._ids;
+      // Each screen only redraws when something it shows has changed (a redraw would undo a zoom).
+      const WATCH = {
+        status: ['tracker', 'status', 'conn', 'gps', 'trip'],
+        speed: ['speed', 'status', 'tracker', 'trip'],
+        trip: ['trip', 'speed'],
+        event: ['event', 'picture', 'speed'],
+      };
+      const sig = WATCH[s.kind].map((k) => ids[k] && h.states[ids[k]]);
+      if (!force && s.sig && sig.every((x, i) => x === s.sig[i])) return;
+      s.sig = sig;
+      const name = this._el && this._el.name ? this._el.name.textContent : '';
+      const keep = s.body.scrollTop;
+      const frag = document.createDocumentFragment();
+      if (s.kind === 'status') this._sheetStatus(s, frag, name);
+      else if (s.kind === 'speed') this._sheetSpeed(s, frag, name);
+      else if (s.kind === 'trip') this._sheetTrip(s, frag, name);
+      else this._sheetEvent(s, frag);
+      s.body.textContent = '';
+      s.body.appendChild(frag);
+      s.body.scrollTop = keep;
+    }
+
+    /* ---------- pieces used on the screens ---------- */
+    _head(s, icon, title, value) {
+      s.bdg.textContent = '';
+      add(s.bdg, mkIcon(icon));
+      s.tTitle.textContent = title;
+      s.tValue.textContent = value;
+      s.sheet.setAttribute('aria-label', title + ' - ' + value);
+    }
+    _hero(big, unit) { return add(mk('div', 'hero'), mk('span', 'big', big), unit ? mk('span', 'u', unit) : null); }
+    _panel(title, right) {
+      const p = mk('div', 'panel');
+      const ph = add(mk('div', 'ph'), mk('span', '', title));
+      if (right) ph.appendChild(typeof right === 'string' ? mk('span', '', right) : right);
+      p.appendChild(ph);
+      return p;
+    }
+    _kv(pairs) {
+      const g = mk('div', 'kv');
+      pairs.filter((p) => p).forEach(([l, v]) => add(g, add(mk('div', 'k'), mk('div', 'l', l), mk('div', 'v', v == null || v === '' ? '-' : v))));
+      return g;
+    }
+    _item(icon, title, small, right) {
+      return add(mk('div', 'it'), mkIcon(icon), add(mk('div', 'a'), document.createTextNode(title), small ? mk('small', '', small) : null), mk('div', 'b', right || ''));
+    }
+    _acts(list) {
+      const row = mk('div', 'acts');
+      list.filter((a) => a).forEach((a) => {
+        const b = mk('button', 'act' + (a.primary ? ' pri' : ''));
+        b.type = 'button';
+        add(b, mkIcon(a.icon), document.createTextNode(a.label));
+        b.addEventListener('click', a.run);
+        row.appendChild(b);
+      });
+      return row;
+    }
+    _loading() { return mk('div', 'muted', 'Loading…'); }
+
+    /* ---------- Status ---------- */
+    _sheetStatus(s, frag, name) {
+      const h = this._hass;
+      const ids = this._ids;
+      const status = ids.status && h.states[ids.status];
+      const tracker = h.states[ids.tracker];
+      const conn = ids.conn && h.states[ids.conn];
+      const gps = ids.gps && h.states[ids.gps];
+      const cur = status && !BAD.includes(status.state) ? status.state : null;
+      this._head(s, cur === 'driving' ? 'mdi:car-arrow-right' : cur === 'offline' ? 'mdi:car-off' : 'mdi:car-brake-parking', 'Status', name);
+      frag.appendChild(this._hero(cur ? this._statusText(cur) : 'Unknown'));
+
+      const now = Date.now();
+      const today = dayStart(now);
+      const rows = s.data.status && s.data.status[ids.status];
+      const stretches = rows ? this._stretches(rows, now - 7 * 86400000, now) : null;
+      // When the current status started.
+      let since = null;
+      if (stretches && stretches.length && cur && stretches[stretches.length - 1].s === cur) since = stretches[stretches.length - 1].from;
+      const trip = ids.trip && h.states[ids.trip];
+      if (since == null && cur !== 'driving' && trip && Date.parse(trip.attributes.ended_at)) since = Date.parse(trip.attributes.ended_at);
+      const placeName = tracker && !BAD.includes(tracker.state) ? this._placeText(tracker, (x) => !!x && !BAD.includes(x.state)) : '';
+      const away = tracker && tracker.state === 'not_home';
+      let subText = cur === 'driving' ? 'On the road'
+        : placeName ? (away && placeName === this._zoneText('not_home') ? placeName : 'At ' + placeName) : '';
+      if (since != null && stretches && since <= now - 7 * 86400000 + 60000) subText += (subText ? ' · ' : '') + 'for more than 7 days';
+      else if (since != null) subText += (subText ? ' since ' : 'Since ') + (dayStart(since) === today ? clock(h, new Date(since)) : when(h, since)) + ' · ' + span(now - since);
+      if (subText) frag.appendChild(mk('div', 'sub', subText));
+
+      // Today, as a bar of parked and driving.
+      const tod = stretches ? stretches.filter((x) => x.to > today).map((x) => ({ s: x.s, from: Math.max(x.from, today), to: x.to })) : null;
+      const driven = tod ? tod.filter((x) => x.s === 'driving').reduce((a, x) => a + (x.to - x.from), 0) : 0;
+      const p = this._panel('Today', tod ? 'Driving ' + (driven ? span(driven) : 'none') : '');
+      if (!tod) p.appendChild(s.loaded ? mk('div', 'muted', 'No history for today.') : this._loading());
+      else {
+        const bar = mk('div', 'tl');
+        const total = now - today;
+        if (tod.length && tod[0].from > today) {
+          const gap = mk('span', 's-none');
+          gap.style.width = ((tod[0].from - today) / total * 100) + '%';
+          bar.appendChild(gap);
+        }
+        tod.forEach((x) => {
+          const n = mk('span', 's-' + (x.s === 'driving' || x.s === 'parked' || x.s === 'offline' ? x.s : 'none'));
+          n.style.width = Math.max(0.4, (x.to - x.from) / total * 100) + '%';
+          n.title = this._statusText(x.s) + ' ' + clock(h, new Date(x.from)) + ' – ' + clock(h, new Date(x.to));
+          bar.appendChild(n);
+        });
+        // Hour marks placed at their true position along the day so far.
+        const axis = mk('div', 'axis abs');
+        [0, 6, 12, 18].forEach((hr) => {
+          const at = hr * 3600000 / total;
+          if (at > 0.86) return;
+          const lab = mk('span', '', clock(h, new Date(today + hr * 3600000)));
+          lab.style.left = (at * 100) + '%';
+          if (hr > 0) lab.style.transform = 'translateX(-50%)';
+          axis.appendChild(lab);
+        });
+        const nowLab = mk('span', '', 'Now');
+        nowLab.style.right = '0';
+        axis.appendChild(nowLab);
+        const leg = mk('div', 'leg');
+        [['Parked', '#3a4e86'], ['Driving', '#35c47c'], ['Offline', '#5d6378']].forEach(([t, c]) => {
+          const i = mk('i'); i.style.background = c;
+          add(leg, add(mk('span'), i, document.createTextNode(t)));
+        });
+        add(p, bar, axis, leg);
+      }
+      frag.appendChild(p);
+
+      // Today's stops, newest first.
+      const tr = s.data.tracker && s.data.tracker[ids.tracker];
+      const places = tr ? this._stretches(tr, today - 4 * 3600000, now) : null;
+      const sp = this._panel("Today's stops");
+      if (!tod) sp.appendChild(s.loaded ? mk('div', 'muted', 'No stops recorded today.') : this._loading());
+      else {
+        const stops = [];
+        tod.forEach((x) => {
+          if (x.s === 'driving' || BAD.includes(x.s)) return;
+          const last = stops[stops.length - 1];
+          if (last && last.to === x.from) last.to = x.to;
+          else stops.push({ from: x.from, to: x.to });
+        });
+        stops.reverse().slice(0, 12).forEach((x, i, arr) => {
+          const mid = x.from + (x.to - x.from) / 2;
+          const at = places ? this._stateAt(places, Math.min(mid, now - 1000)) : null;
+          const label = at ? this._stopName(at) : (i === 0 && tracker ? this._stopName(tracker.state) : 'Stop');
+          const icon = at === 'home' || (!at && i === 0 && tracker && tracker.state === 'home') ? 'mdi:home' : 'mdi:map-marker';
+          const open = x.to >= now - 60000;
+          const first = x.from <= today && i === arr.length - 1;
+          // A stop that is still going on may have started before today.
+          const begun = open && since != null && cur !== 'driving' ? Math.min(since, x.from) : x.from;
+          const small = open ? 'Since ' + (begun >= today ? clock(h, new Date(begun)) : when(h, begun))
+            : first ? 'Until ' + clock(h, new Date(x.to)) : clock(h, new Date(x.from)) + ' – ' + clock(h, new Date(x.to));
+          sp.appendChild(this._item(icon, label, small, first && !open ? '' : span(x.to - begun)));
+        });
+        if (!stops.length) sp.appendChild(mk('div', 'muted', 'Driving all day so far.'));
+      }
+      frag.appendChild(sp);
+
+      const online = conn ? conn.state === 'on' : cur && cur !== 'offline';
+      frag.appendChild(this._kv([
+        ['Dashcam', online ? 'Online' : 'Offline'],
+        ['Last GPS fix', gps && !BAD.includes(gps.state) ? when(h, Date.parse(gps.state)) : '-'],
+      ]));
+      frag.appendChild(this._acts([
+        { icon: 'mdi:map-search-outline', label: 'Show on map', primary: true, run: () => this._sheetMoreInfo(ids.tracker) },
+        ids.status ? { icon: 'mdi:history', label: 'History', run: () => this._sheetMoreInfo(ids.status) } : null,
+      ]));
+    }
+
+    /* ---------- Speed ---------- */
+    _sheetSpeed(s, frag, name) {
+      const h = this._hass;
+      const ids = this._ids;
+      const speed = ids.speed && h.states[ids.speed];
+      const status = ids.status && h.states[ids.status];
+      const tracker = h.states[ids.tracker];
+      const trip = ids.trip && h.states[ids.trip];
+      const unit = (speed && speed.attributes.unit_of_measurement) || 'km/h';
+      this._head(s, 'mdi:speedometer', 'Speed', name);
+      const cur = speed && isFinite(Number(speed.state)) ? Number(speed.state) : null;
+      const driving = status && status.state === 'driving';
+      frag.appendChild(this._hero(cur == null ? '-' : num(h, cur, 0), unit + (status && !BAD.includes(status.state) ? ' · ' + this._statusText(status.state).toLowerCase() : '')));
+      const heading = Number(tracker && tracker.attributes.heading);
+      if (tracker && tracker.attributes.heading != null && isFinite(heading)) {
+        frag.appendChild(mk('div', 'sub', driving ? 'Heading ' + compass(heading) : 'Heading ' + compass(heading) + ' when it last moved'));
+      }
+
+      // Graph of the last trip, or the last 6 hours.
+      const ta = (trip && trip.attributes) || {};
+      const tStart = Date.parse(ta.started_at);
+      const tEnd = Date.parse(ta.ended_at) || Date.now();
+      if (!isFinite(tStart) && s.range === 'trip') s.range = '6h';
+      const seg = mk('div', 'seg');
+      [['trip', 'Last trip'], ['6h', 'Last 6 h']].forEach(([k, label]) => {
+        if (k === 'trip' && !isFinite(tStart)) return;
+        const b = mk('button', s.range === k ? 'on' : '', label);
+        b.type = 'button';
+        b.addEventListener('click', () => { s.range = k; this._fillSheet(true); });
+        seg.appendChild(b);
+      });
+      const rows = s.range === 'trip' ? s.data.speedTrip && s.data.speedTrip[ids.speed] : s.data.speed6h && s.data.speed6h[ids.speed];
+      const from = s.range === 'trip' ? tStart : Date.now() - 6 * 3600000;
+      const to = s.range === 'trip' ? tEnd : Date.now();
+      const pts = rows ? rows.map((r) => ({ t: Math.min(Math.max(r.t, from), to), v: Number(r.s) })).filter((p) => isFinite(p.v)) : null;
+      const top = pts && pts.length ? Math.max(...pts.map((p) => p.v)) : null;
+      const p = this._panel(s.range === 'trip' ? 'Last trip' : 'Last 6 hours', seg);
+      if (!pts) p.appendChild(s.loaded ? mk('div', 'muted', 'No speed history for this time.') : this._loading());
+      else if (pts.length < 2) p.appendChild(mk('div', 'muted', 'Not enough readings for a graph.'));
+      else {
+        p.appendChild(this._chart(pts, from, to, unit));
+        const axis = mk('div', 'axis');
+        add(axis, mk('span', '', clock(h, new Date(from))), mk('span', '', 'Top ' + num(h, top, 0) + ' ' + unit), mk('span', '', clock(h, new Date(to))));
+        p.appendChild(axis);
+        p.appendChild(mk('div', 'muted', 'FLEETA sends the speed every few minutes, so this is an outline of the drive.'));
+      }
+      frag.appendChild(p);
+
+      // Figures for the last trip.
+      const tripRows = s.data.speedTrip && s.data.speedTrip[ids.speed];
+      const sampled = tripRows ? tripRows.map((r) => Number(r.s)).filter((v) => isFinite(v)) : [];
+      const fleetaTop = ta.max_speed_kmh != null ? fromKmh(ta.max_speed_kmh, unit) : null;
+      const topTrip = Math.max(sampled.length ? Math.max(...sampled) : -1, fleetaTop != null ? fleetaTop : -1);
+      const fig = this._tripFigures(s);
+      const tripsRows = s.data.trips && s.data.trips[ids.trip];
+      const trips = tripsRows ? this._tripList(tripsRows) : null;
+      const todayTrips = trips ? trips.filter((x) => x.start >= dayStart(Date.now())).length : null;
+      const evRows = s.data.events && s.data.events[ids.event];
+      const evs = evRows ? this._eventList(evRows).filter((x) => SPEED_EVENTS.includes(x.type)) : null;
+      frag.appendChild(this._kv([
+        ['Top speed, last trip', topTrip >= 0 ? num(h, topTrip, 0) + ' ' + unit : '-'],
+        [fig.avgLabel + ', last trip', fig.avg],
+        ['Trips today', todayTrips == null ? '…' : String(todayTrips)],
+        ['Speed events, 7 days', evs == null ? '…' : evs.length ? String(evs.length) : 'None'],
+      ]));
+      frag.appendChild(this._acts([
+        ids.speed ? { icon: 'mdi:history', label: 'History', run: () => this._sheetMoreInfo(ids.speed) } : null,
+      ]));
+    }
+
+    _chart(pts, from, to, unit) {
+      const W = 320, H = 120;
+      const top = Math.max(...pts.map((p) => p.v));
+      const max = Math.max(10, Math.ceil((top * 1.1) / 10) * 10);
+      const span_ = Math.max(1, to - from);
+      const X = (t) => ((t - from) / span_) * W;
+      const Y = (v) => H - 4 - (v / max) * (H - 12);
+      const NS = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(NS, 'svg');
+      svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+      svg.setAttribute('preserveAspectRatio', 'none');
+      svg.setAttribute('role', 'img');
+      svg.setAttribute('aria-label', 'Speed graph, top ' + Math.round(top) + ' ' + unit);
+      const defs = document.createElementNS(NS, 'defs');
+      const grad = document.createElementNS(NS, 'linearGradient');
+      const gid = 'fg' + Math.random().toString(36).slice(2, 8);
+      grad.setAttribute('id', gid); grad.setAttribute('x1', '0'); grad.setAttribute('x2', '0'); grad.setAttribute('y1', '0'); grad.setAttribute('y2', '1');
+      [['0', '.5'], ['1', '0']].forEach(([o, op]) => {
+        const st = document.createElementNS(NS, 'stop');
+        st.setAttribute('offset', o); st.setAttribute('stop-color', '#4b7cff'); st.setAttribute('stop-opacity', op);
+        grad.appendChild(st);
+      });
+      defs.appendChild(grad);
+      svg.appendChild(defs);
+      [0.5, 1].forEach((f) => {
+        const ln = document.createElementNS(NS, 'line');
+        ln.setAttribute('x1', '0'); ln.setAttribute('x2', String(W));
+        ln.setAttribute('y1', String(Y(max * f))); ln.setAttribute('y2', String(Y(max * f)));
+        ln.setAttribute('stroke', 'rgba(160,180,230,.22)'); ln.setAttribute('stroke-dasharray', '4 4');
+        ln.setAttribute('vector-effect', 'non-scaling-stroke');
+        svg.appendChild(ln);
+      });
+      const line = pts.map((p) => X(p.t).toFixed(1) + ',' + Y(p.v).toFixed(1)).join(' ');
+      const area = document.createElementNS(NS, 'polygon');
+      area.setAttribute('points', X(pts[0].t).toFixed(1) + ',' + H + ' ' + line + ' ' + X(pts[pts.length - 1].t).toFixed(1) + ',' + H);
+      area.setAttribute('fill', 'url(#' + gid + ')');
+      svg.appendChild(area);
+      const pl = document.createElementNS(NS, 'polyline');
+      pl.setAttribute('points', line);
+      pl.setAttribute('fill', 'none'); pl.setAttribute('stroke', '#6f95ff'); pl.setAttribute('stroke-width', '2.5');
+      pl.setAttribute('stroke-linejoin', 'round'); pl.setAttribute('vector-effect', 'non-scaling-stroke');
+      svg.appendChild(pl);
+      const box = add(mk('div', 'chart'), svg);
+      const best = pts.reduce((a, p) => (p.v > a.v ? p : a), pts[0]);
+      if (best.v > 0) {
+        const dot = mk('span', 'dot');
+        dot.style.left = (X(best.t) / W * 100) + '%';
+        dot.style.top = (Y(best.v) / H * 100) + '%';
+        box.appendChild(dot);
+      }
+      return box;
+    }
+
+    // Time actually driving during the last trip (from the Status history), and the average speed.
+    _tripFigures(s) {
+      const h = this._hass;
+      const ids = this._ids;
+      const trip = ids.trip && h.states[ids.trip];
+      const ta = (trip && trip.attributes) || {};
+      const tStart = Date.parse(ta.started_at);
+      const tEnd = Date.parse(ta.ended_at) || Date.now();
+      const dist = Number(trip && trip.state);
+      const dUnit = ta.unit_of_measurement || '';
+      const avgUnit = dUnit === 'mi' ? 'mph' : dUnit === 'km' ? 'km/h' : '';
+      const total = Number(ta.duration_minutes) * 60000;
+      const rows = s.data.tripStatus && s.data.tripStatus[ids.status];
+      let drive = null;
+      if (rows && rows.length && isFinite(tStart)) {
+        drive = this._stretches(rows, tStart, tEnd).filter((x) => x.s === 'driving')
+          .reduce((a, x) => a + Math.max(0, Math.min(x.to, tEnd) - Math.max(x.from, tStart)), 0);
+        if (drive < 60000) drive = null;
+      }
+      const hours = (drive || total) / 3600000;
+      const avg = trip && !BAD.includes(trip.state) && isFinite(dist) && hours > 0 && avgUnit ? num(h, dist / hours, 0) + ' ' + avgUnit : '-';
+      return {
+        drive,
+        stopped: drive != null && total > 0 ? Math.max(0, total - drive) : null,
+        avg,
+        avgLabel: drive != null ? 'Average while driving' : 'Average speed',
+      };
+    }
+
+    // Each finished trip once, newest first, from the Last trip sensor's history.
+    _tripList(rows) {
+      const seen = new Map();
+      rows.forEach((r) => {
+        const start = Date.parse(r.a && r.a.started_at);
+        const dist = Number(r.s);
+        if (!isFinite(start) || !isFinite(dist)) return;
+        seen.set(start, { start, end: Date.parse(r.a.ended_at) || null, dist, minutes: Number(r.a.duration_minutes) });
+      });
+      return [...seen.values()].sort((a, b) => b.start - a.start);
+    }
+
+    // Each dashcam event once, newest first, from the event entity's history.
+    _eventList(rows) {
+      const seen = new Map();
+      rows.forEach((r) => {
+        const a = r.a || {};
+        const t = Date.parse(a.occurred_at) || Date.parse(r.s);
+        if (!a.event_type || !isFinite(t)) return;
+        seen.set(a.event_id || String(t), { t, type: a.event_type, video: !!a.has_video });
+      });
+      return [...seen.values()].sort((a, b) => b.t - a.t);
+    }
+
+    /* ---------- Last trip ---------- */
+    _sheetTrip(s, frag, name) {
+      const h = this._hass;
+      const ids = this._ids;
+      const trip = ids.trip && h.states[ids.trip];
+      const speed = ids.speed && h.states[ids.speed];
+      this._head(s, 'mdi:map-marker-distance', 'Last trip', name);
+      const ok = trip && !BAD.includes(trip.state);
+      const ta = (trip && trip.attributes) || {};
+      const dUnit = ta.unit_of_measurement || '';
+      const dist = Number(trip && trip.state);
+      frag.appendChild(this._hero(ok && isFinite(dist) ? num(h, dist, 1) : '-', dUnit === 'mi' ? 'miles' : dUnit));
+      const tStart = Date.parse(ta.started_at);
+      const tEnd = Date.parse(ta.ended_at);
+      if (isFinite(tStart)) {
+        const endText = isFinite(tEnd) ? ' → ' + (dayStart(tEnd) === dayStart(tStart) ? clock(h, new Date(tEnd)) : when(h, tEnd)) : '';
+        const dur = mins(ta.duration_minutes);
+        frag.appendChild(mk('div', 'sub', when(h, tStart) + endText + (dur ? ' · ' + dur : '')));
+      } else frag.appendChild(mk('div', 'sub', 'No finished trip yet.'));
+
+      // The route on Home Assistant's own map, from the start of the trip.
+      if (this._config.show_map !== false && isFinite(tStart)) {
+        const box = mk('div', 'mapbox');
+        if (!s.mapEl) {
+          s.mapEl = mk('div', 'none', 'Loading map…');
+          const hours = Math.max(1, Math.min(168, Math.ceil((Date.now() - tStart) / 3600000)));
+          const cfg = this._mapConfig(ids.tracker, hours, 14);
+          const holder = s.mapEl;
+          (async () => {
+            try {
+              const helpers = window.loadCardHelpers ? await window.loadCardHelpers() : null;
+              if (!helpers) throw new Error('no card helpers');
+              const el = await helpers.createCardElement(cfg);
+              el.hass = this._hass;
+              if (this._sheet !== s) return;
+              s.mapEl = el;
+              if (holder.parentNode) holder.parentNode.replaceChild(el, holder);
+            } catch (e) {
+              holder.textContent = 'Map not available';
+            }
+          })();
+        }
+        box.appendChild(s.mapEl);
+        frag.appendChild(box);
+      }
+
+      // Where it started and finished.
+      const place = s.data.tripPlace && s.data.tripPlace[ids.tracker];
+      const pl = place ? this._stretches(place, tStart - 1800000, (isFinite(tEnd) ? tEnd : Date.now()) + 600000) : null;
+      const fromName = this._zoneAt(Number(ta.start_latitude), Number(ta.start_longitude))
+        || (ta.start_latitude != null ? 'Unnamed stop' : pl ? this._stopName(this._stateAt(pl, tStart - 60000)) : null);
+      const toName = this._zoneAt(Number(ta.end_latitude), Number(ta.end_longitude))
+        || (ta.end_latitude != null ? 'Unnamed stop' : pl && isFinite(tEnd) ? this._stopName(this._stateAt(pl, Math.min(tEnd + 60000, Date.now() - 1000))) : null);
+      const unit = (speed && speed.attributes.unit_of_measurement) || 'km/h';
+      const tripRows = s.data.speedTrip && s.data.speedTrip[ids.speed];
+      const sampled = tripRows ? tripRows.map((r) => Number(r.s)).filter((v) => isFinite(v)) : [];
+      const fleetaTop = ta.max_speed_kmh != null ? fromKmh(ta.max_speed_kmh, unit) : null;
+      const top = Math.max(sampled.length ? Math.max(...sampled) : -1, fleetaTop != null ? fleetaTop : -1);
+      const fig = this._tripFigures(s);
+      const wait = s.loaded ? '-' : '…';
+      frag.appendChild(this._kv([
+        ['From', fromName || (s.loaded ? 'Unknown' : '…')],
+        ['To', toName || (s.loaded ? 'Unknown' : '…')],
+        ['Driving time', fig.drive != null ? span(fig.drive) : wait],
+        ['Stopped on the way', fig.stopped != null ? (fig.stopped >= 60000 ? span(fig.stopped) : 'None') : wait],
+        [fig.avgLabel, ok ? fig.avg : '-'],
+        ['Top speed', top >= 0 ? num(h, top, 0) + ' ' + unit : s.loaded ? '-' : '…'],
+      ]));
+
+      // The last 7 days of trips.
+      const rows = s.data.trips && s.data.trips[ids.trip];
+      const p = this._panel('Recent trips', '7 days');
+      if (!rows) p.appendChild(s.loaded ? mk('div', 'muted', 'No trips in the last 7 days.') : this._loading());
+      else {
+        const list = this._tripList(rows).filter((x) => x.start >= Date.now() - 7 * 86400000).slice(0, 20);
+        if (!list.length) p.appendChild(mk('div', 'muted', 'No trips in the last 7 days.'));
+        list.forEach((x) => p.appendChild(this._item('mdi:car-arrow-right', when(h, x.start), mins(x.minutes) || '', num(h, x.dist, 1) + (dUnit ? ' ' + dUnit : ''))));
+      }
+      frag.appendChild(p);
+      frag.appendChild(this._acts([
+        ids.trip ? { icon: 'mdi:history', label: 'History', run: () => this._sheetMoreInfo(ids.trip) } : null,
+      ]));
+    }
+
+    /* ---------- Last event (large picture) ---------- */
+    _sheetEvent(s, frag) {
+      const h = this._hass;
+      const ids = this._ids;
+      const ev = ids.event && h.states[ids.event];
+      const speed = ids.speed && h.states[ids.speed];
+      const ok = ev && !BAD.includes(ev.state);
+      const a = (ok && ev.attributes) || {};
+      const pic = ids.picture && h.states[ids.picture];
+      const pa = (pic && pic.attributes) || {};
+      const type = a.event_type || pa.event_type;
+      this._head(s, (type && EVENT_ICON[type]) || 'mdi:cctv', 'Last event', type ? this._eventText(type) : 'None yet');
+
+      const src = this._picture();
+      if (src) {
+        const z = mk('div', 'zoom');
+        const img = mk('img');
+        img.alt = 'Dashcam picture of the last event';
+        img.src = src;
+        img.draggable = false;
+        add(z, img, mk('span', 'hint', 'Pinch or double-tap to zoom'));
+        this._zoomable(z, img);
+        frag.appendChild(z);
+      } else {
+        frag.appendChild(add(mk('div', 'nopic'), mkIcon('mdi:image-off-outline'), mk('span', '', 'No picture for this event')));
+      }
+
+      const pad = mk('div', 'pad');
+      const t = Date.parse(a.occurred_at) || Date.parse(pa.occurred_at) || (ok ? Date.parse(ev.state) : NaN);
+      const ch = Array.isArray(a.channels) ? a.channels.map((c) => CHANNEL_TEXT[c] || words(c)).filter((x) => x) : [];
+      const unit = (speed && speed.attributes.unit_of_measurement) || 'km/h';
+      const evSpeed = a.speed_kmh != null ? fromKmh(a.speed_kmh, unit) : null;
+      let where = a.latitude != null ? this._zoneAt(Number(a.latitude), Number(a.longitude)) || 'Unnamed place' : null;
+      if (!where) {
+        // No position with the event: use where the car was at that moment.
+        const rows = s.data.evPlace && s.data.evPlace[ids.tracker];
+        const at = rows && isFinite(t) ? this._stateAt(this._stretches(rows, t - 1800000, Date.now()), t) : null;
+        where = at ? this._zoneText(at) : s.loaded ? '-' : '…';
+      }
+      add(pad, this._kv([
+        ['When', isFinite(t) ? when(h, t) : '-'],
+        ['Video', a.has_video ? (ch.length ? ch.join(' + ') : 'Yes') : ok ? 'No video' : '-'],
+        ['Speed', evSpeed != null ? num(h, evSpeed, 0) + ' ' + unit : '-'],
+        ['Where', where],
+      ]));
+      add(pad, this._acts([
+        { icon: 'mdi:play-circle-outline', label: 'Watch in FLEETA', primary: true, run: () => openUrl(FLEETA_WEB) },
+        src ? { icon: 'mdi:download', label: 'Save picture', run: () => this._savePicture(src, t) } : null,
+      ]));
+
+      const rows = s.data.events && s.data.events[ids.event];
+      const p = this._panel('Recent events', '7 days');
+      if (!rows) p.appendChild(s.loaded ? mk('div', 'muted', 'No events in the last 7 days.') : this._loading());
+      else {
+        const list = this._eventList(rows).filter((x) => x.t >= Date.now() - 7 * 86400000).slice(0, 25);
+        if (!list.length) p.appendChild(mk('div', 'muted', 'No events in the last 7 days.'));
+        list.forEach((x) => p.appendChild(this._item(EVENT_ICON[x.type] || 'mdi:cctv', this._eventText(x.type), when(h, x.t), x.video ? 'Video' : '')));
+      }
+      pad.appendChild(p);
+      if (ids.event) add(pad, this._acts([{ icon: 'mdi:history', label: 'History', run: () => this._sheetMoreInfo(ids.event) }]));
+      frag.appendChild(pad);
+    }
+
+    async _savePicture(src, t) {
+      const d = new Date(isFinite(t) ? t : Date.now());
+      const stamp = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
+        + '_' + String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0');
+      try {
+        const r = await fetch(src, { credentials: 'same-origin' });
+        if (!r.ok) throw new Error('fetch failed');
+        const blob = await r.blob();
+        const ext = /png/.test(blob.type) ? 'png' : /webp/.test(blob.type) ? 'webp' : 'jpg';
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'dashcam-event-' + stamp + '.' + ext;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      } catch (e) {
+        openUrl(src);
+      }
+    }
+
+    // Pinch, double-tap or double-click to zoom; drag to look around. At normal size the screen scrolls as usual.
+    _zoomable(box, img) {
+      const z = { s: 1, x: 0, y: 0 };
+      const apply = () => {
+        img.style.transform = 'translate(' + z.x + 'px,' + z.y + 'px) scale(' + z.s + ')';
+        box.classList.toggle('zoomed', z.s > 1);
+        box.style.touchAction = z.s > 1 ? 'none' : 'pan-y';
+      };
+      const limit = () => {
+        const r = box.getBoundingClientRect();
+        const mx = (r.width * (z.s - 1)) / 2, my = (r.height * (z.s - 1)) / 2;
+        z.x = Math.max(-mx, Math.min(mx, z.x));
+        z.y = Math.max(-my, Math.min(my, z.y));
+      };
+      const zoomAt = (cx, cy, s) => {
+        const r = box.getBoundingClientRect();
+        const px = cx - r.left - r.width / 2 - z.x, py = cy - r.top - r.height / 2 - z.y;
+        const k = s / z.s;
+        z.x -= px * (k - 1);
+        z.y -= py * (k - 1);
+        z.s = s;
+        if (z.s <= 1.02) { z.s = 1; z.x = 0; z.y = 0; }
+        limit();
+        apply();
+      };
+      const toggle = (cx, cy) => { if (z.s > 1) { z.s = 1; z.x = 0; z.y = 0; apply(); } else zoomAt(cx, cy, 2.5); };
+      let pinch = null, pan = null, lastTap = 0, tapX = 0, tapY = 0, moved = false;
+      const dist = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      box.addEventListener('touchstart', (e) => {
+        moved = false;
+        if (e.touches.length === 2) {
+          pinch = { d: dist(e.touches[0], e.touches[1]), s: z.s, cx: (e.touches[0].clientX + e.touches[1].clientX) / 2, cy: (e.touches[0].clientY + e.touches[1].clientY) / 2 };
+          pan = null;
+        } else if (e.touches.length === 1 && z.s > 1) {
+          pan = { x: e.touches[0].clientX - z.x, y: e.touches[0].clientY - z.y };
+        }
+      }, { passive: true });
+      box.addEventListener('touchmove', (e) => {
+        if (pinch && e.touches.length === 2) {
+          e.preventDefault();
+          moved = true;
+          const s = Math.max(1, Math.min(5, pinch.s * dist(e.touches[0], e.touches[1]) / pinch.d));
+          zoomAt(pinch.cx, pinch.cy, s);
+        } else if (pan && e.touches.length === 1) {
+          e.preventDefault();
+          moved = true;
+          z.x = e.touches[0].clientX - pan.x;
+          z.y = e.touches[0].clientY - pan.y;
+          limit();
+          apply();
+        } else if (e.touches.length === 1) moved = true;
+      }, { passive: false });
+      box.addEventListener('touchend', (e) => {
+        if (e.touches.length < 2) pinch = null;
+        if (e.touches.length === 0) pan = null;
+        if (e.touches.length || moved || e.changedTouches.length !== 1) return;
+        const c = e.changedTouches[0];
+        const now = Date.now();
+        if (now - lastTap < 320 && Math.hypot(c.clientX - tapX, c.clientY - tapY) < 30) {
+          e.preventDefault();
+          toggle(c.clientX, c.clientY);
+          lastTap = 0;
+        } else { lastTap = now; tapX = c.clientX; tapY = c.clientY; }
+      });
+      box.addEventListener('dblclick', (e) => { e.preventDefault(); toggle(e.clientX, e.clientY); });
+      box.addEventListener('wheel', (e) => {
+        if (!e.ctrlKey && z.s === 1) return;
+        e.preventDefault();
+        zoomAt(e.clientX, e.clientY, Math.max(1, Math.min(5, z.s * (e.deltaY < 0 ? 1.15 : 1 / 1.15))));
+      }, { passive: false });
+      let drag = null;
+      box.addEventListener('mousedown', (e) => {
+        if (z.s <= 1 || e.button !== 0) return;
+        e.preventDefault();
+        drag = { x: e.clientX - z.x, y: e.clientY - z.y };
+      });
+      const onMove = (e) => { if (!drag) return; z.x = e.clientX - drag.x; z.y = e.clientY - drag.y; limit(); apply(); };
+      const onUp = () => { drag = null; };
+      box.addEventListener('mousemove', onMove);
+      box.addEventListener('mouseup', onUp);
+      box.addEventListener('mouseleave', onUp);
+      apply();
     }
   }
 
@@ -557,7 +1721,7 @@
   window.customCards.push({
     type: TAG,
     name: 'FLEETA Car',
-    description: 'Your BlackVue dashcam car: map, route, status, speed, last trip and the last camera event with its picture.',
+    description: 'Your BlackVue dashcam car: map, route, status, speed, last trip and the last camera event with its picture, with a detail screen for each.',
     preview: true,
     documentationURL: 'https://github.com/0xwilko/ha-fleeta',
   });
