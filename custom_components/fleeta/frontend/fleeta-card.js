@@ -4,7 +4,7 @@
 (() => {
   const TAG = 'fleeta-card';
   if (customElements.get(TAG)) return;
-  const VERSION = '1.4.0';
+  const VERSION = '1.4.1';
 
   const DEFAULTS = {
     place: 'zone', hours_to_show: 24, map_theme: 'light', map_style: 'default', trail_buttons: true, show_map: true,
@@ -137,6 +137,9 @@
     return new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
   };
 
+  // Non-breaking spaces, so "1 h 25 min" or "10 h ago" never splits across two lines.
+  const nbsp = (t) => String(t || '').replace(/ /g, '\u00a0');
+
   const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
   const compass = (deg) => COMPASS[Math.round((((deg % 360) + 360) % 360) / 45) % 8];
   const words = (s) => { const t = String(s || '').replace(/_/g, ' ').trim(); return t ? t.charAt(0).toUpperCase() + t.slice(1) : ''; };
@@ -218,9 +221,11 @@
   .badge ha-icon{--mdc-icon-size:32px;color:#fff}
   .sep{flex:none;width:1.5px;align-self:stretch;margin:6px 2px;background:rgba(140,165,255,.30)}
   .who{flex:1;min-width:0}
-  .name{font-size:24px;font-weight:700;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .place{margin-top:3px;font-size:16px;font-weight:500;color:#86a6ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .pill{flex:none;display:flex;align-items:center;gap:6px;height:36px;padding:0 14px 0 11px;border-radius:18px;font-size:15px;font-weight:600;
+  .name,.place,.lh span,.lbl{overflow-wrap:break-word;word-break:normal;hyphens:manual;
+    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .name{font-size:24px;font-weight:700;line-height:1.15}
+  .place{margin-top:3px;font-size:16px;font-weight:500;line-height:1.25;color:#86a6ff}
+  .pill{flex:none;display:flex;align-items:center;gap:6px;height:36px;padding:0 14px 0 11px;border-radius:18px;font-size:15px;font-weight:600;white-space:nowrap;
     border:1.5px solid #35c47c;color:#eafff3;background:rgba(53,196,124,.10)}
   .pill ha-icon{--mdc-icon-size:20px;color:#35c47c}
   .pill.off{border-color:#7d879c;color:#cfd6e4;background:rgba(125,135,156,.12)}
@@ -246,8 +251,7 @@
   .lrow.one{grid-template-columns:1fr 2fr}
   .lh{display:flex;align-items:center;gap:8px;min-width:0;padding-left:6px}
   .lh ha-icon{flex:none;--mdc-icon-size:26px;color:#5a86ff}
-  .lh span{min-width:0;font-size:15.5px;font-weight:700;line-height:1.15;overflow-wrap:anywhere;
-    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .lh span{min-width:0;font-size:15.5px;font-weight:700;line-height:1.15}
   .go{font:inherit;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:58px;padding:6px 4px;
     border-radius:14px;font-size:13px;font-weight:600;line-height:1.1;color:#e6ecfb;text-align:center;cursor:pointer;
     background:linear-gradient(160deg,rgba(40,64,128,.9),rgba(20,36,80,.9));border:1px solid rgba(140,170,255,.32)}
@@ -266,7 +270,7 @@
   .txt{flex:1;min-width:0;text-align:right}
   .val{font-size:21px;font-weight:700;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .val.long{font-size:16.5px;line-height:1.15;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-  .lbl{margin-top:2px;font-size:13.5px;color:#9db0da;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lbl{margin-top:2px;font-size:13.5px;line-height:1.25;color:#9db0da}
   .tile.wide{grid-column:1 / -1;padding:10px 16px 10px 10px;gap:14px}
   .pic{position:relative;flex:none;width:46%;max-width:220px;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:#0a1228;
     border:1px solid rgba(125,155,255,.30);box-shadow:0 4px 14px rgba(0,0,0,.35)}
@@ -280,7 +284,48 @@
   .dir{transition:transform .6s ease}
   .msg{padding:22px 6px;text-align:center;color:#c9d4ee;font-size:15px;line-height:1.5}
   .ver{margin-top:10px;text-align:right;font-size:11px;letter-spacing:.3px;color:rgba(157,176,218,.55);user-select:none}
-  @media (max-width:420px){.name{font-size:21px}.val{font-size:18px}.tile{padding:12px}.tile ha-icon{--mdc-icon-size:26px}}
+  /* Narrower cards. Set from the card's own width (not the screen's), so a card in a narrow dashboard column
+     on a tablet or desktop gets the compact layout too. */
+  .sz-m .head{gap:12px}
+  .sz-m .badge{width:52px;height:52px;border-radius:15px}
+  .sz-m .badge ha-icon{--mdc-icon-size:28px}
+  .sz-m .name{font-size:21px}
+  .sz-m .place{font-size:15px}
+  .sz-m .pill{height:32px;padding:0 11px 0 9px;font-size:14px;gap:5px}
+  .sz-m .pill ha-icon{--mdc-icon-size:18px}
+  .sz-m .lrow{grid-template-columns:1fr 1fr}
+  .sz-m .lrow.one{grid-template-columns:1fr}
+  .sz-m .lh{grid-column:1 / -1;padding:2px 4px 0}
+  .sz-m .tiles{gap:10px}
+  .sz-m .tile{padding:12px 14px;gap:10px}
+  .sz-m .tile ha-icon{--mdc-icon-size:26px}
+  .sz-m .val{font-size:18px}
+  .sz-m .val.long{font-size:15.5px}
+  .sz-m .lbl{font-size:13px}
+  .sz-s{padding:14px}
+  .sz-s .head{gap:10px}
+  .sz-s .badge{width:46px;height:46px;border-radius:13px}
+  .sz-s .badge ha-icon{--mdc-icon-size:26px}
+  .sz-s .sep{margin:6px 0}
+  .sz-s .name{font-size:19px}
+  .sz-s .place{font-size:14px}
+  .sz-s .pill{width:36px;height:36px;padding:0;justify-content:center}
+  .sz-s .pill span{display:none}
+  .sz-s .pill ha-icon{--mdc-icon-size:20px}
+  .sz-s .map{margin-top:12px}
+  .sz-s .trail{gap:5px}
+  .sz-s .trail .lab{font-size:13px}
+  .sz-s .trail button{font-size:12.5px;padding:6px 9px}
+  .sz-s .links{gap:8px;margin-top:12px}
+  .sz-s .lrow{gap:6px;padding:6px}
+  .sz-s .lh span{font-size:15px}
+  .sz-s .go{min-height:52px;font-size:12.5px}
+  .sz-s .tiles{gap:8px;margin-top:12px}
+  .sz-s .tile:not(.wide){flex-direction:column;align-items:flex-start;gap:6px;padding:12px}
+  .sz-s .tile:not(.wide) .txt{width:100%;text-align:left}
+  .sz-s .lbl{font-size:12.5px}
+  .sz-s .tile.wide{padding:8px 12px 8px 8px;gap:10px}
+  .sz-s .pic{width:44%}
   `;
 
   // The detail screens open over the whole dashboard, so they live in their own layer on the page.
@@ -329,7 +374,7 @@
   .kv{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
   .k{border-radius:14px;padding:10px 12px;background:rgba(10,20,48,.55);border:1px solid rgba(125,155,255,.18);min-width:0}
   .k .l{font-size:12px;color:#9db0da}
-  .k .v{font-size:17px;font-weight:700;margin-top:2px;overflow-wrap:anywhere}
+  .k .v{font-size:17px;font-weight:700;margin-top:2px;overflow-wrap:break-word}
   .tl{position:relative;display:flex;height:16px;border-radius:8px;overflow:hidden;background:#1a2547}
   .tl span{display:block;height:100%}
   .tl .s-parked{background:#3a4e86}.tl .s-driving{background:linear-gradient(90deg,#35c47c,#2fd3a0)}
@@ -497,11 +542,44 @@
       clearInterval(this._timer);
       // keep "5 min ago" style times fresh
       this._timer = setInterval(() => this._render(true), 30000);
+      this._watchSize();
     }
     disconnectedCallback() {
       clearInterval(this._timer);
       this._timer = null;
+      if (this._ro) this._ro.disconnect();
       this._closeSheet(true);
+    }
+
+    /* ---------- fitting the card's width ---------- */
+    // The layout follows the card's own width, so a narrow dashboard column gets the compact layout
+    // whatever the screen size.
+    _watchSize() {
+      const card = this._el && this._el.card;
+      if (!card) return;
+      if (typeof ResizeObserver !== 'undefined') {
+        if (!this._ro) this._ro = new ResizeObserver(() => this._sizeClass());
+        this._ro.disconnect();
+        this._ro.observe(card);
+      }
+      this._sizeClass();
+    }
+    _sizeClass() {
+      const card = this._el && this._el.card;
+      const w = card ? card.getBoundingClientRect().width : 0;
+      if (!w) return;
+      card.classList.toggle('sz-m', w <= 480);
+      card.classList.toggle('sz-s', w <= 360);
+      this._fit();
+    }
+    // A value drops a size and may use two lines when it is long or does not fit on one line.
+    _fit() {
+      const el = this._el;
+      if (!el || !el.statusVal) return;
+      [el.statusVal, el.speedVal, el.gpsVal, el.tripVal, el.eventVal].forEach((v) => {
+        v.classList.remove('long');
+        if (v.textContent.length > 12 || (v.clientWidth && v.scrollWidth > v.clientWidth + 1)) v.classList.add('long');
+      });
     }
 
     /* ---------- finding the car's entities ---------- */
@@ -679,6 +757,7 @@
         this._el.trail.appendChild(b);
         return [h, b];
       });
+      if (this.isConnected) this._watchSize();
     }
 
     /* ---------- route trail ---------- */
@@ -799,6 +878,8 @@
       el.pill.classList.toggle('off', !online);
       el.pillIcon.setAttribute('icon', online ? 'mdi:cloud-check-outline' : 'mdi:cloud-off-outline');
       el.pillTxt.textContent = online ? 'Online' : 'Offline';
+      el.pill.title = el.pillTxt.textContent;
+      el.pill.setAttribute('aria-label', el.pillTxt.textContent);
 
       // Footage and FLEETA app buttons
       const c = this._config;
@@ -827,11 +908,12 @@
       el.trip.hidden = !ids.trip;
       el.tripVal.textContent = ok(trip) ? this._numText(trip, 1) : '-';
       const tripTime = ok(trip) ? mins(trip.attributes.duration_minutes) : '';
-      el.tripLbl.textContent = 'Last trip' + (tripTime ? ' · ' + tripTime : '');
+      // the time part keeps together when the label goes onto two lines
+      el.tripLbl.textContent = 'Last trip' + (tripTime ? ' · ' + nbsp(tripTime) : '');
 
       this._drawEvent(st('event'), st('picture'), ok);
       // long names (e.g. "Harsh acceleration") drop a size and may use two lines
-      [el.statusVal, el.speedVal, el.gpsVal, el.tripVal, el.eventVal].forEach((v) => v.classList.toggle('long', v.textContent.length > 12));
+      this._fit();
     }
 
     // The latest event's picture, only when it belongs to that event.
@@ -858,10 +940,10 @@
 
       if (ok(ev) && ev.attributes.event_type) {
         el.eventVal.textContent = this._eventText(ev.attributes.event_type);
-        el.eventLbl.textContent = 'Last event · ' + ago(ev.state);
+        el.eventLbl.textContent = 'Last event · ' + nbsp(ago(ev.state));
       } else if (src && pa.event_type) {
         el.eventVal.textContent = this._eventText(pa.event_type);
-        el.eventLbl.textContent = 'Last event' + (pa.occurred_at ? ' · ' + ago(pa.occurred_at) : '');
+        el.eventLbl.textContent = 'Last event' + (pa.occurred_at ? ' · ' + nbsp(ago(pa.occurred_at)) : '');
       } else {
         el.eventVal.textContent = 'None yet';
         el.eventLbl.textContent = 'Last event';
