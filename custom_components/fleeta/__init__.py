@@ -14,8 +14,9 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.loader import async_get_integration
 
 from .api import FleetaApi
-from .const import CARD_URL, DOMAIN, MANUFACTURER, WEB_VIEWER_URL
+from .const import CARD_URL, DOMAIN, MANUFACTURER, MAP_LIB_URL, WEB_VIEWER_URL
 from .coordinator import FleetaConfigEntry, FleetaCoordinator
+from .route import FleetaRoute, async_register_route_api
 
 _LOGGER = logging.getLogger(__name__)
 _CARD_REGISTERED = f"{DOMAIN}_card_registered"
@@ -26,6 +27,7 @@ PLATFORMS: list[Platform] = [
     Platform.EVENT,
     Platform.IMAGE,
     Platform.SENSOR,
+    Platform.SWITCH,
 ]
 
 
@@ -40,8 +42,14 @@ async def _async_register_card(hass: HomeAssistant) -> None:
         return
     hass.data[_CARD_REGISTERED] = True
     try:
-        card = Path(__file__).parent / "frontend" / "fleeta-card.js"
-        await hass.http.async_register_static_paths([StaticPathConfig(CARD_URL, str(card), True)])
+        frontend = Path(__file__).parent / "frontend"
+        await hass.http.async_register_static_paths(
+            [
+                StaticPathConfig(CARD_URL, str(frontend / "fleeta-card.js"), True),
+                # The map library for the card's own route map.
+                StaticPathConfig(MAP_LIB_URL, str(frontend / "leaflet"), True),
+            ]
+        )
         version = (await async_get_integration(hass, DOMAIN)).version
         add_extra_js_url(hass, f"{CARD_URL}?v={version}")
     except Exception:  # noqa: BLE001 - the card is optional, the integration is not
@@ -54,7 +62,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: FleetaConfigEntry) -> bo
     api = FleetaApi(async_get_clientsession(hass), entry.data[CONF_API_KEY])
     coordinator = FleetaCoordinator(hass, entry, api)
     await coordinator.async_config_entry_first_refresh()
+    coordinator.route = FleetaRoute(hass, coordinator)
     entry.runtime_data = coordinator
+    async_register_route_api(hass)
 
     # Register the account device first so the dashcams can be linked to it.
     dr.async_get(hass).async_get_or_create(

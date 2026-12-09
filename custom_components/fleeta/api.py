@@ -213,9 +213,27 @@ class FleetaApi:
         rows = body.get("data")
         return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
-    async def get_trip_track(self, trip_id: str) -> list[dict[str, Any]]:
-        """Return the GPS points of one trip (GET /v1/trips/{id}/track)."""
-        body = await self._get(f"/v1/trips/{quote(trip_id, safe='')}/track", {"maxPoints": 500})
+    async def get_trips_between(self, psn: str, start: str, end: str, limit: int = 50) -> list[dict[str, Any]]:
+        """Return the trips that started between two UTC times, newest first.
+
+        GET /v1/devices/{psn}/trips with from/to (RFC 3339 UTC, on the trip's start time).
+        """
+        body = await self._get(
+            f"/v1/devices/{quote(psn, safe='')}/trips",
+            {"from": start, "to": end, "limit": max(1, min(limit, 200))},
+        )
+        rows = body.get("data")
+        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+    async def get_trip_track(self, trip_id: str, max_points: int = 500) -> list[dict[str, Any]]:
+        """Return the GPS points of one trip (GET /v1/trips/{id}/track).
+
+        Long tracks are evenly thinned by FLEETA to max_points (at most 1000).
+        """
+        body = await self._get(
+            f"/v1/trips/{quote(trip_id, safe='')}/track",
+            {"maxPoints": max(2, min(max_points, 1000))},
+        )
         data = body.get("data")
         points: Any = None
         if isinstance(data, list):

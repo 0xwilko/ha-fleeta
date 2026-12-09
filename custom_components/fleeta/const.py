@@ -15,6 +15,17 @@ WEB_VIEWER_URL: Final = "https://app.fleeta.io/"
 
 # The FLEETA Car dashboard card, served by this integration.
 CARD_URL: Final = f"/{DOMAIN}/fleeta-card.js"
+# The map library the card draws its own route map with (Leaflet), served from here too.
+MAP_LIB_URL: Final = f"/{DOMAIN}/leaflet"
+
+# Road guessing for gaps in the route (camera offline, or no detailed track):
+# a free OpenStreetMap routing service run by FOSSGIS. Fair use: at most one
+# request a second, a real user agent, and the OpenStreetMap credit.
+ROUTING_URL: Final = "https://routing.openstreetmap.de/routed-car/route/v1/driving/"
+ROUTING_HOST: Final = "routing.openstreetmap.de"
+
+# How many days of GPS history FLEETA keeps on each plan.
+PLAN_GPS_DAYS: Final = {"free": 0, "starter": 0, "standard": 30, "pro": 90, "enterprise": 120}
 
 MANUFACTURER: Final = "BlackVue"
 

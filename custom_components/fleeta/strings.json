@@ -114,6 +114,11 @@
       "last_trip": {
         "name": "Last trip"
       }
+    },
+    "switch": {
+      "guess_roads": {
+        "name": "Guess roads when offline"
+      }
     }
   },
   "exceptions": {
