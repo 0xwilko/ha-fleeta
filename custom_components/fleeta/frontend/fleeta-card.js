@@ -4,7 +4,7 @@
 (() => {
   const TAG = 'fleeta-card';
   if (customElements.get(TAG)) return;
-  const VERSION = '1.4.1';
+  const VERSION = '1.5.0';
 
   const DEFAULTS = {
     place: 'zone', hours_to_show: 24, map_theme: 'light', map_style: 'default', trail_buttons: true, show_map: true,
@@ -25,6 +25,18 @@
     return FLEETA_WEB;
   };
   const openUrl = (url) => { window.open(url, '_blank', 'noopener'); };
+  // A stop's position in Google Maps (opens the Google Maps app on a phone). Only used when a stop is tapped.
+  const mapLink = (lat, lon) => 'https://www.google.com/maps/search/?api=1&query=' + Number(lat).toFixed(5) + ',' + Number(lon).toFixed(5);
+
+  // Working out the places stopped at, from Home Assistant's history of the car's position, speed and status.
+  // FLEETA sends these every few minutes, so a stop is a run of readings in one place with the car seen still.
+  const STOP_MOVE_M = 120;               // readings this close together count as one place (GPS drifts a little)
+  const STOP_SLOW_KMH = 2;               // slower than this counts as still
+  const STOP_MIN_MS = 8 * 60000;         // a stop lasts at least this long (more than one reading)...
+  const STOP_SMALL_ZONE_M = 200;         // ...unless it is in a small named zone, such as a shop or a school
+  const STOP_OFFLINE_MS = 45 * 60000;    // camera offline this long in one place counts as parked
+  const STOP_LEAD_MS = 18 * 3600000;     // history read from before the day, to find when an overnight stop began
+  const TO_KMH = { mph: 1.609344, 'km/h': 1, 'm/s': 3.6, kn: 1.852 };
 
   // Labels used when Home Assistant has no translation to hand.
   const STATUS_TEXT = { driving: 'Driving', parked: 'Parked', offline: 'Offline' };
@@ -390,6 +402,21 @@
   .it .a{flex:1;min-width:0;font-size:14px}
   .it .a small{display:block;color:#9db0da;font-size:12px;margin-top:1px}
   .it .b{flex:none;font-size:14px;font-weight:700}
+  .it.tap{cursor:pointer;border-radius:10px;outline:none}
+  .it.tap:hover .a{color:#dfe8ff}
+  .it.tap:focus-visible{box-shadow:0 0 0 2px #6f95ff}
+  .it .gi{--mdc-icon-size:16px;color:#7f93c4}
+  .it.home ha-icon:first-child{color:#35c47c}
+  .it.unnamed ha-icon:first-child{color:#9aa4b8}
+  .days{display:flex;flex-wrap:wrap;gap:6px;margin:2px 2px 4px}
+  .days button{font:inherit;font-size:13px;font-weight:600;padding:7px 11px;border-radius:14px;cursor:pointer;color:#cfd6e4;
+    background:rgba(10,20,48,.55);border:1px solid rgba(125,155,255,.24)}
+  .days button.on{color:#fff;background:linear-gradient(160deg,#4b7cff,#1f46c8);border-color:rgba(160,190,255,.55)}
+  .days button:focus-visible,.lnk:focus-visible{outline:none;box-shadow:0 0 0 2px #6f95ff}
+  .lnk{font:inherit;display:flex;align-items:center;gap:2px;padding:2px 0 2px 6px;border:0;background:none;cursor:pointer;
+    color:#8fb0ff;font-size:12.5px;font-weight:600;text-transform:none;letter-spacing:0}
+  .lnk ha-icon{--mdc-icon-size:16px}
+  .note{color:#8ea0c8;font-size:12.5px;line-height:1.45;margin:10px 2px 0}
   .acts{display:flex;gap:10px;margin-top:14px}
   .act{font:inherit;flex:1;display:flex;align-items:center;justify-content:center;gap:8px;min-height:46px;padding:6px 10px;border-radius:14px;
     font-size:14px;font-weight:600;color:#e6ecfb;cursor:pointer;
@@ -450,8 +477,8 @@
         trail_color: 'Route colour',
         trail_buttons: 'Show route trail buttons on the card',
         show_map: 'Show the map',
-        show_links: 'Show the Footage and FLEETA app buttons',
-        places_path: 'Places stopped page',
+        show_links: 'Show the Footage, Places stopped and FLEETA app buttons',
+        places_path: 'Your own stops page (optional)',
       };
       const HELP = {
         place: 'Street and town looks the position up on OpenStreetMap, so the position is sent to them.',
@@ -459,8 +486,8 @@
         trail_color: 'Colours the route and the car marker. Leave unset for Home Assistant\'s own colour.',
         trail_buttons: 'Off, 1h, 6h, 12h, 24h, 3d and 7d buttons under the map. A period picked there is kept on that device.',
         map_style: 'Needs Home Assistant 2026.11 or newer. Neon needs 2026.12 and is always dark.',
-        show_links: 'Live and Recorded open the FLEETA website. FLEETA app opens the App Store on iPhone and Google Play on Android.',
-        places_path: 'A dashboard page for the Places stopped button, for example /dashboard-home/stops. Leave empty to hide that button.',
+        show_links: 'Live and Recorded open the FLEETA website. Places stopped lists where the car stopped over the last 7 days. FLEETA app opens the App Store on iPhone and Google Play on Android.',
+        places_path: 'Places stopped works out the stops for you, with nothing to set up. Only if you keep your own dashboard page of stops, put its address here (for example /dashboard-home/stops) and the Places stopped screen gets a button to open it.',
       };
       return {
         schema: [
@@ -660,17 +687,24 @@
       return EVENT_TEXT[type] || clean(words(type)) || 'Event';
     }
     _zoneAt(lat, lon) {
+      const hit = this._zoneHit(lat, lon);
+      return hit ? hit.name : null;
+    }
+    // The smallest of your zones that a position is in, with its radius in metres.
+    _zoneHit(lat, lon) {
       const h = this._hass;
-      if (!isFinite(lat) || !isFinite(lon) || lat === null || lon === null) return null;
+      if (lat === null || lon === null || !isFinite(lat) || !isFinite(lon)) return null;
       let best = null;
       Object.keys(h.states).forEach((id) => {
         if (!id.startsWith('zone.')) return;
         const a = h.states[id].attributes || {};
-        if (!isFinite(a.latitude) || !isFinite(a.longitude)) return;
+        if (a.latitude == null || a.longitude == null || !isFinite(a.latitude) || !isFinite(a.longitude)) return;
         const r = Number(a.radius) || 0;
-        if (metres(lat, lon, a.latitude, a.longitude) <= r && (!best || r < best.r)) best = { r, name: clean(a.friendly_name) || words(id.slice(5)) };
+        if (metres(lat, lon, a.latitude, a.longitude) <= r && (!best || r < best.r)) {
+          best = { id, r, name: id === 'zone.home' ? this._zoneText('home') : clean(a.friendly_name) || words(id.slice(5)) };
+        }
       });
-      return best ? best.name : null;
+      return best;
     }
     // Distance and speed values, rounded the way a person would say them.
     _numText(s, dp) {
@@ -746,7 +780,7 @@
         const go = b.getAttribute('data-go');
         if (go === 'live' || go === 'recorded') openUrl(FLEETA_WEB);
         else if (go === 'app') openUrl(appLink());
-        else if (go === 'places' && this._config.places_path) this._navigate(this._config.places_path);
+        else if (go === 'places') this._openSheet('places', b);
       }));
       this._el.trailBtns = TRAIL_CHOICES.map(([h, label]) => {
         const b = document.createElement('button');
@@ -885,8 +919,8 @@
       const c = this._config;
       el.links.classList.toggle('hide', !c.show_links);
       el.lname.textContent = name;
-      el.places.hidden = !c.places_path;
-      el.carRow.classList.toggle('one', !c.places_path);
+      el.places.hidden = false;
+      el.carRow.classList.remove('one');
 
       // tiles
       el.statusVal.textContent = ok(status) ? this._statusText(status.state) : '-';
@@ -1012,8 +1046,10 @@
         data[id] = (raw[id] || []).map((x) => ({
           s: x.s != null ? x.s : x.state,
           a: x.a || x.attributes || {},
+          // t: when the state last changed. u: when this reading arrived (a new position keeps the same state).
           t: (x.lc != null ? x.lc : x.lu != null ? x.lu : Date.parse(x.last_changed) / 1000) * 1000,
-        })).filter((r) => isFinite(r.t));
+          u: (x.lu != null ? x.lu : Date.parse(x.last_updated || x.last_changed) / 1000) * 1000,
+        })).filter((r) => isFinite(r.t)).sort((a, b) => a.u - b.u || a.t - b.t);
       });
       this._hist[key] = { at: Date.now(), data };
       const keys = Object.keys(this._hist);
@@ -1080,7 +1116,7 @@
       root.append(style, wrap);
       document.body.appendChild(host);
 
-      const s = { kind, host, wrap, sheet, body, bdg, tTitle, tValue, from, data: {}, sig: null, mapEl: null, range: 'trip' };
+      const s = { kind, host, wrap, sheet, body, bdg, tTitle, tValue, from, data: {}, sig: null, mapEl: null, range: 'trip', day: 0, token: 0 };
       this._sheet = s;
       const close = () => this._closeSheet(false);
       x.addEventListener('click', close);
@@ -1154,10 +1190,22 @@
       const tStart = Date.parse(ta.started_at);
       const tEnd = Date.parse(ta.ended_at) || now;
       const jobs = [];
-      const want = (name, p) => jobs.push(p.then((d) => { s.data[name] = d; }).catch(() => { s.data[name] = null; }));
+      // A screen can ask again (another day picked); only the latest answer is kept.
+      const token = s.token;
+      const want = (name, p) => jobs.push(p.then((d) => { if (s.token === token) s.data[name] = d; })
+        .catch(() => { if (s.token === token) s.data[name] = null; }));
       if (s.kind === 'status') {
         want('status', this._history([ids.status], week, null, false));
-        want('tracker', this._history([ids.tracker], Math.min(today, now - 3 * 3600000) - 3600000, null, false));
+        // Positions (with their attributes) and speed, to work out today's stops.
+        want('track', this._history([ids.tracker], today - STOP_LEAD_MS, null, true));
+        want('speedDay', this._history([ids.speed], today - STOP_LEAD_MS, null, false));
+      } else if (s.kind === 'places') {
+        const { from, to } = this._dayRange(s.day);
+        const end = Math.min(to + STOP_LEAD_MS, now);
+        const until = end >= now - 60000 ? null : end;
+        want('track', this._history([ids.tracker], from - STOP_LEAD_MS, until, true));
+        want('speedDay', this._history([ids.speed], from - STOP_LEAD_MS, until, false));
+        want('statusDay', this._history([ids.status], from - STOP_LEAD_MS, until, false));
       } else if (s.kind === 'speed') {
         if (isFinite(tStart)) {
           want('speedTrip', this._history([ids.speed], tStart - 120000, tEnd + 120000, false));
@@ -1182,7 +1230,17 @@
         if (ea.latitude == null && isFinite(et)) want('evPlace', this._history([ids.tracker], et - 1800000, Math.min(now, et + 300000), false));
       }
       await Promise.all(jobs);
-      if (this._sheet === s) { s.loaded = true; this._fillSheet(true); }
+      if (this._sheet === s && s.token === token) { s.loaded = true; this._fillSheet(true); }
+    }
+
+    // Local midnight to midnight, `back` days ago (0 = today). Follows clock changes.
+    _dayRange(back) {
+      const d = new Date();
+      d.setHours(0, 0, 0, 0);
+      d.setDate(d.getDate() - (Number(back) || 0));
+      const n = new Date(d);
+      n.setDate(n.getDate() + 1);
+      return { from: d.getTime(), to: n.getTime() };
     }
 
     // Keep an open screen up to date when the car's entities change.
@@ -1204,6 +1262,7 @@
         speed: ['speed', 'status', 'tracker', 'trip'],
         trip: ['trip', 'speed'],
         event: ['event', 'picture', 'speed'],
+        places: ['tracker', 'status', 'speed'],
       };
       const sig = WATCH[s.kind].map((k) => ids[k] && h.states[ids[k]]);
       if (!force && s.sig && sig.every((x, i) => x === s.sig[i])) return;
@@ -1214,6 +1273,7 @@
       if (s.kind === 'status') this._sheetStatus(s, frag, name);
       else if (s.kind === 'speed') this._sheetSpeed(s, frag, name);
       else if (s.kind === 'trip') this._sheetTrip(s, frag, name);
+      else if (s.kind === 'places') this._sheetPlaces(s, frag, name);
       else this._sheetEvent(s, frag);
       s.body.textContent = '';
       s.body.appendChild(frag);
@@ -1327,33 +1387,21 @@
       }
       frag.appendChild(p);
 
-      // Today's stops, newest first.
-      const tr = s.data.tracker && s.data.tracker[ids.tracker];
-      const places = tr ? this._stretches(tr, today - 4 * 3600000, now) : null;
-      const sp = this._panel("Today's stops");
-      if (!tod) sp.appendChild(s.loaded ? mk('div', 'muted', 'No stops recorded today.') : this._loading());
+      // Today's stops, newest first. "7 days" opens the Places stopped screen.
+      const more = mk('button', 'lnk');
+      more.type = 'button';
+      add(more, document.createTextNode('7 days'), mkIcon('mdi:chevron-right'));
+      more.setAttribute('aria-label', 'Places stopped, last 7 days');
+      more.addEventListener('click', () => this._openSheet('places', s.from));
+      const sp = this._panel("Today's stops", more);
+      const track = s.data.track && s.data.track[ids.tracker];
+      const stops = track ? this._stops(track, s.data.speedDay && s.data.speedDay[ids.speed], rows, today - STOP_LEAD_MS, now) : null;
+      if (!stops) sp.appendChild(s.loaded ? mk('div', 'muted', 'No stops recorded today.') : this._loading());
       else {
-        const stops = [];
-        tod.forEach((x) => {
-          if (x.s === 'driving' || BAD.includes(x.s)) return;
-          const last = stops[stops.length - 1];
-          if (last && last.to === x.from) last.to = x.to;
-          else stops.push({ from: x.from, to: x.to });
-        });
-        stops.reverse().slice(0, 12).forEach((x, i, arr) => {
-          const mid = x.from + (x.to - x.from) / 2;
-          const at = places ? this._stateAt(places, Math.min(mid, now - 1000)) : null;
-          const label = at ? this._stopName(at) : (i === 0 && tracker ? this._stopName(tracker.state) : 'Stop');
-          const icon = at === 'home' || (!at && i === 0 && tracker && tracker.state === 'home') ? 'mdi:home' : 'mdi:map-marker';
-          const open = x.to >= now - 60000;
-          const first = x.from <= today && i === arr.length - 1;
-          // A stop that is still going on may have started before today.
-          const begun = open && since != null && cur !== 'driving' ? Math.min(since, x.from) : x.from;
-          const small = open ? 'Since ' + (begun >= today ? clock(h, new Date(begun)) : when(h, begun))
-            : first ? 'Until ' + clock(h, new Date(x.to)) : clock(h, new Date(x.from)) + ' – ' + clock(h, new Date(x.to));
-          sp.appendChild(this._item(icon, label, small, first && !open ? '' : span(x.to - begun)));
-        });
-        if (!stops.length) sp.appendChild(mk('div', 'muted', 'Driving all day so far.'));
+        const list = stops.filter((x) => x.to > today).reverse();
+        const day = this._dayRange(0);
+        list.slice(0, 12).forEach((x) => sp.appendChild(this._stopItem(x, day.from, day.to, now)));
+        if (!list.length) sp.appendChild(mk('div', 'muted', 'No stops yet today.'));
       }
       frag.appendChild(sp);
 
@@ -1365,6 +1413,188 @@
       frag.appendChild(this._acts([
         { icon: 'mdi:map-search-outline', label: 'Show on map', primary: true, run: () => this._sheetMoreInfo(ids.tracker) },
         ids.status ? { icon: 'mdi:history', label: 'History', run: () => this._sheetMoreInfo(ids.status) } : null,
+      ]));
+    }
+
+    /* ---------- Places stopped ---------- */
+    // Where the car stopped between start and end, oldest first, worked out from Home Assistant's history:
+    // the device tracker's positions (rows with attributes), the speed and the status.
+    // FLEETA sends a reading every few minutes, so a stop is a run of readings in one place (within STOP_MOVE_M)
+    // where the car was seen still: under STOP_SLOW_KMH, Parked, or with the camera offline for a long time.
+    // One still reading can be a moment at traffic lights, so a stop must also last longer than one reading,
+    // unless it is in a small zone such as a shop or a school.
+    _stops(track, speedRows, statusRows, start, end) {
+      const h = this._hass;
+      const now = Date.now();
+      const sp = this._ids && this._ids.speed && h.states[this._ids.speed];
+      const toKmh = TO_KMH[(sp && sp.attributes && sp.attributes.unit_of_measurement) || 'km/h'] || 1;
+      const pts = [];
+      (track || []).forEach((r) => {
+        const a = r.a || {};
+        const t = r.u != null && isFinite(r.u) ? r.u : r.t;
+        if (a.latitude == null || a.longitude == null || BAD.includes(r.s)) return;
+        const lat = Number(a.latitude), lon = Number(a.longitude);
+        if (!isFinite(t) || !isFinite(lat) || !isFinite(lon) || t > end) return;
+        pts.push({ t: Math.max(t, start), s: r.s, lat, lon, fs: a.fleeta_status });
+      });
+      pts.sort((a, b) => a.t - b.t);
+
+      // Runs of readings in one place.
+      const segs = [];
+      pts.forEach((p) => {
+        const cur = segs[segs.length - 1];
+        if (cur && metres(cur.lat, cur.lon, p.lat, p.lon) <= STOP_MOVE_M) { cur.pts.push(p); return; }
+        if (cur) cur.to = p.t;
+        segs.push({ from: p.t, to: end, lat: p.lat, lon: p.lon, pts: [p] });
+      });
+
+      // True if any reading in force during [a, b) passes the test.
+      const during = (rows, a, b, test) => {
+        let inForce = null;
+        for (const r of rows || []) {
+          if (r.t <= a + 10000) { inForce = r; continue; }
+          if (r.t >= b) break;
+          if (test(r.s)) return true;
+        }
+        return !!inForce && test(inForce.s);
+      };
+      const slow = (v) => v != null && !BAD.includes(v) && isFinite(Number(v)) && Number(v) * toKmh < STOP_SLOW_KMH;
+      const moving = (v) => v != null && !BAD.includes(v) && isFinite(Number(v)) && !slow(v);
+      const valueAt = (rows, t) => {
+        let v = null;
+        for (const r of rows || []) { if (r.t <= t) v = r.s; else break; }
+        return v;
+      };
+      segs.forEach((g) => {
+        // Pulling away: a later reading in the same place that is already moving ends the stop there.
+        for (let i = 1; i < g.pts.length; i += 1) {
+          if (g.pts[i].fs !== 'parked' && moving(valueAt(speedRows, g.pts[i].t + 10000))) { g.to = g.pts[i].t; break; }
+        }
+        g.open = g.to >= end && end >= now - 60000;
+        g.cut = !g.open && g.to >= end;
+        g.early = g.from <= start + 1000;
+        g.dur = g.to - g.from;
+        g.still = during(speedRows, g.from, g.to, slow) || during(statusRows, g.from, g.to, (v) => v === 'parked')
+          || g.pts.some((p) => p.fs === 'parked');
+        // Camera offline in one place for a long time: parked with the camera asleep.
+        g.asleep = !g.still && (g.open || g.cut || g.dur >= STOP_OFFLINE_MS)
+          && (during(statusRows, g.from, g.to, (v) => v === 'offline') || g.pts.some((p) => p.fs === 'offline'));
+      });
+
+      // How far apart readings come while driving, so a stop is always longer than one reading.
+      const gaps = segs.filter((g) => !g.still && !g.asleep && !g.open && g.dur > 0 && g.dur < 40 * 60000)
+        .map((g) => g.dur).sort((a, b) => a - b);
+      const minDur = Math.max(STOP_MIN_MS, (gaps.length ? gaps[Math.floor(gaps.length / 2)] : 0) * 1.6);
+
+      const stops = [];
+      segs.forEach((g) => {
+        if (!g.still && !g.asleep) return;
+        const zone = this._zoneHit(g.lat, g.lon);
+        const small = !!zone && zone.r <= STOP_SMALL_ZONE_M;
+        if (g.dur < minDur && !g.early && !(small && g.still)) return;
+        const last = stops[stops.length - 1];
+        // The same place again straight after (moving about a big car park): one stop.
+        const same = last && last.to >= g.from - 120000 && (zone && last.zone ? zone.id === last.zone.id
+          : !zone && !last.zone && metres(last.lat, last.lon, g.lat, g.lon) <= 300);
+        if (same) { last.to = g.to; last.open = g.open; last.cut = g.cut; return; }
+        stops.push({ from: g.from, to: g.to, open: g.open, cut: g.cut, early: g.early, lat: g.lat, lon: g.lon, state: g.pts[0].s, zone });
+      });
+      return stops;
+    }
+
+    // A stop's name and icon: your zone (as it is now, so a newly named place shows its name),
+    // else the zone it was in at the time, else the street when that setting is on and already looked up.
+    _stopPlace(st) {
+      if (st.zone) {
+        const home = st.zone.id === 'zone.home';
+        return { name: st.zone.name, icon: home ? 'mdi:home' : 'mdi:map-marker', cls: home ? 'home' : '' };
+      }
+      if (st.state && st.state !== 'not_home') {
+        const home = st.state === 'home';
+        return { name: this._zoneText(st.state), icon: home ? 'mdi:home' : 'mdi:map-marker', cls: home ? 'home' : '' };
+      }
+      if (this._config.place === 'address') {
+        const key = st.lat.toFixed(3) + ',' + st.lon.toFixed(3);
+        const known = geoMem.get(key) || geoRead()[key];
+        if (known) return { name: clean(known), icon: 'mdi:map-marker', cls: '' };
+      }
+      return { name: 'Unnamed stop', icon: 'mdi:map-marker-question-outline', cls: 'unnamed' };
+    }
+
+    // One stop as a line: place, when, how long. Tapping it opens the place in Google Maps.
+    _stopItem(st, dFrom, dTo, now) {
+      const h = this._hass;
+      const place = this._stopPlace(st);
+      const at = (t) => (t >= dFrom && t < dTo ? clock(h, new Date(t)) : when(h, t));
+      let small, right = '';
+      if (st.early) small = st.open ? 'All day so far' : st.to < dTo ? 'Until ' + at(st.to) : 'All day';
+      else if (st.open) { small = 'Since ' + at(st.from); right = span(now - st.from); }
+      else if (st.cut) small = 'From ' + at(st.from);
+      else { small = at(st.from) + ' – ' + at(st.to); right = span(st.to - st.from); }
+      const row = this._item(place.icon, place.name, small, right);
+      row.classList.add('tap');
+      if (place.cls) row.classList.add(place.cls);
+      row.tabIndex = 0;
+      row.setAttribute('role', 'link');
+      row.setAttribute('aria-label', place.name + ', ' + small + (right ? ', ' + right : '') + '. Opens Google Maps.');
+      row.title = 'Open in Google Maps';
+      row.appendChild(mkIcon('mdi:open-in-new', 'gi'));
+      const go = () => openUrl(mapLink(st.lat, st.lon));
+      row.addEventListener('click', go);
+      row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+      return row;
+    }
+
+    _sheetPlaces(s, frag, name) {
+      const h = this._hass;
+      const ids = this._ids;
+      const c = this._config;
+      const now = Date.now();
+      this._head(s, 'mdi:map-marker-multiple', 'Places stopped', name);
+      const day = this._dayRange(s.day);
+      const track = s.data.track && s.data.track[ids.tracker];
+      const stops = track && track.length
+        ? this._stops(track, s.data.speedDay && s.data.speedDay[ids.speed], s.data.statusDay && s.data.statusDay[ids.status],
+          day.from - STOP_LEAD_MS, Math.min(day.to + STOP_LEAD_MS, now))
+        : null;
+      const list = stops ? stops.filter((x) => x.to > day.from && x.from < day.to) : null;
+      const n = list ? list.length : null;
+      frag.appendChild(this._hero(n == null ? (s.loaded ? '0' : '…') : String(n), n === 1 ? 'stop' : 'stops'));
+      let dateText;
+      try { dateText = new Intl.DateTimeFormat(lang(h), { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(day.from)); } catch (e) { dateText = new Date(day.from).toDateString(); }
+      frag.appendChild(mk('div', 'sub', (s.day === 0 ? 'Today, ' : s.day === 1 ? 'Yesterday, ' : '') + dateText));
+
+      // The last 7 days.
+      const days = mk('div', 'days');
+      days.setAttribute('role', 'group');
+      days.setAttribute('aria-label', 'Day');
+      for (let k = 0; k < 7; k += 1) {
+        const b = mk('button', k === s.day ? 'on' : '', dayName(h, new Date(this._dayRange(k).from)));
+        b.type = 'button';
+        b.setAttribute('aria-pressed', k === s.day ? 'true' : 'false');
+        b.addEventListener('click', () => {
+          if (s.day === k) return;
+          s.day = k;
+          s.token += 1;
+          s.data = {};
+          s.loaded = false;
+          this._fillSheet(true);
+          this._loadSheet(s);
+        });
+        days.appendChild(b);
+      }
+      frag.appendChild(days);
+
+      const p = this._panel('Stops', list && list.length ? 'Newest first' : '');
+      if (!list) p.appendChild(s.loaded ? mk('div', 'muted', 'No history for this day.') : this._loading());
+      else if (!list.length) p.appendChild(mk('div', 'muted', 'No stops this day.'));
+      else list.slice().reverse().forEach((x) => p.appendChild(this._stopItem(x, day.from, day.to, now)));
+      frag.appendChild(p);
+      frag.appendChild(mk('div', 'note', 'Worked out from Home Assistant\'s history of where the car was and how fast it was going. '
+        + 'FLEETA sends these every few minutes, so a stop of only a minute or two may not show. Tap a place to open it in Google Maps.'));
+      frag.appendChild(this._acts([
+        { icon: 'mdi:history', label: 'History', run: () => this._sheetMoreInfo(ids.tracker) },
+        c.places_path ? { icon: 'mdi:view-dashboard-outline', label: 'Your stops page', run: () => { this._closeSheet(true); this._navigate(c.places_path); } } : null,
       ]));
     }
 
@@ -1803,7 +2033,7 @@
   window.customCards.push({
     type: TAG,
     name: 'FLEETA Car',
-    description: 'Your BlackVue dashcam car: map, route, status, speed, last trip and the last camera event with its picture, with a detail screen for each.',
+    description: 'Your BlackVue dashcam car: map, route, status, speed, last trip, places stopped and the last camera event with its picture, with a detail screen for each.',
     preview: true,
     documentationURL: 'https://github.com/0xwilko/ha-fleeta',
   });
