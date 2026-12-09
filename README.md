@@ -4,16 +4,18 @@ Brings your BlackVue cloud dashcam into Home Assistant using the official
 [FLEETA Open API](https://developers.fleeta.io/). See where the car is on your
 map, whether it is home or away, its speed, and get an alert in Home Assistant
 when the camera records a parking bump or a harsh brake. It comes with its own
-**FLEETA Car** dashboard card: a map with the car's route, its status, speed
-(with a direction arrow while driving), last GPS fix, last trip, and the last
-camera event with the camera's own picture.
+**FLEETA Car** dashboard card: a map with the car's route along the roads it
+took (any day your FLEETA plan keeps, with **Trace** to replay it), its status,
+speed (with a direction arrow while driving), last GPS fix, last trip, the places
+it stopped at over the last 7 days, and the last camera event with the camera's
+own picture.
 
 [![Open this repository in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=0xwilko&repository=ha-fleeta&category=integration)
 [![Add the FLEETA integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=fleeta)
 
 <img src="docs/images/fleeta-card.png" alt="The FLEETA Car card" width="420">
 
-*The FLEETA Car card, shown with example data and an illustrated picture. In Home Assistant the map is your own Home Assistant map and the picture comes from your dashcam.*
+*The FLEETA Car card, shown with example data and an illustrated picture. In Home Assistant the map is OpenStreetMap with your car's route, and the picture comes from your dashcam.*
 
 ![FLEETA in Home Assistant](docs/images/integration-page.png)
 
@@ -33,7 +35,9 @@ For each dashcam on your FLEETA account:
 | Cloud connection | Whether the camera is connected to the FLEETA cloud |
 | Battery | Battery pack level (only if a BlackVue battery pack is fitted) |
 
-A **FLEETA** account device also shows **API calls this month** and the current **Update interval**.
+A **FLEETA** account device also shows **API calls this month** and the current
+**Update interval**, and has the **Guess roads when offline** switch (off until
+you turn it on; see [The route on the map](#the-route-on-the-map)).
 
 ![The vehicle in Home Assistant](docs/images/device-page.png)
 
@@ -101,45 +105,97 @@ dashboard resource to add.
 3. Click **Save**.
 
 It shows the car's name, whether it is parked or driving and where it is, an
-Online or Offline badge, a live map with the car's route, **Footage** and
-**FLEETA app** buttons, and tiles for **Status**, **Speed**, **Last GPS fix**,
+Online or Offline badge, a live map with the car's route, **Footage**,
+**Places stopped** and **FLEETA app** buttons, and tiles for **Status**, **Speed**, **Last GPS fix**,
 **Last trip** and **Last event**. While the car is driving, the speed tile shows an
 arrow pointing the way it is heading.
+
+#### The route on the map
+
+The route follows the roads the car took, using the dashcam's detailed GPS track
+from FLEETA. The latest drive is red (or your route colour) and earlier drives
+are paler shades of it, with small arrows showing which way the car went.
+
+Under the map:
+
+| Control | What it does |
+|---|---|
+| Date | Pick a day to look back at. It goes back as far as your FLEETA plan keeps the GPS track (30 days on Standard, 90 on Pro, 120 on Enterprise), or as far as your Home Assistant history if that is longer |
+| Hours | **Off**, 1 to 10, 12, 14, 16, 18, 20, 22 or 24 hours. Today shows that many hours up to now, but never before midnight. An earlier day shows that many hours up to the end of that day; pick 24 for the whole day. Your pick is kept on that phone or computer |
+| **Trace** | A small car drives the route, over and over until you tap **Trace** again. It is green while moving, red while stopped and yellow where its position is guessed or unknown. Stops are hurried through, so a whole day plays in under a minute |
+| Cog | The **FLEETA settings** screen (below) |
+
+Where the camera was offline, or FLEETA only has the every-few-minutes positions,
+there is a gap between two known points. With **Guess roads when offline** on, the
+gap follows the most likely road; with it off, it is a straight line. Either way
+the gap is dashed, so you can see it is estimated. The likeliest road is usually
+the quickest, so now and then it is not the road actually taken.
+
+#### FLEETA settings
+
+The cog under the map opens the settings screen. Every setting has an **ⓘ** that
+explains it.
+
+| Setting | What it does |
+|---|---|
+| Map colours | Light, Colourful, Grey or Dark, or **Follow my theme** (Colourful or Dark with your Home Assistant theme) |
+| Route colour | The latest drive's colour; earlier drives are paler shades of it |
+| Hours shown | How much of the day the route shows when the card opens |
+| Trace colours | The **Trace** car's colour while moving, while stopped, and where it is guessed or unknown |
+| Guess roads when offline | Turns road guessing on or off. This one is for the whole of Home Assistant; it is the same switch as on the FLEETA account device |
+| FLEETA account | How many days of GPS track your plan keeps, API calls used this month and how often the integration checks FLEETA |
+
+The map, route and Trace settings are yours: saved in Home Assistant for your
+user and the same on every device. Anyone who has not changed them sees the
+card's own settings from the dashboard editor. **Use the card's settings** puts
+yours back to those.
+
+#### Detail screens
 
 Tap a tile for a detail screen. Each one scrolls, and you close it by swiping it
 down, tapping outside it or tapping **X**:
 
 | Tile | Detail screen |
 |---|---|
-| Status or Last GPS fix | How long the car has been parked or driving and where, a bar of today's parked and driving times, today's stops (named from your zones), and **Show on map** |
+| Status or Last GPS fix | How long the car has been parked or driving and where, a bar of today's parked and driving times, today's stops (named from your zones, with **7 days** for the Places stopped screen), and **Show on map** |
 | Speed | The speed now, a speed graph for the last trip or the last 6 hours, top and average speed, trips today and speed events in the last 7 days |
 | Last trip | Distance, start and end times, the route on the map, where it started and finished, driving time, time stopped on the way, average and top speed, and the last 7 days of trips |
 | Last event | The dashcam's picture full size (pinch, double-tap or double-click to zoom), when and where it happened, which cameras recorded video, **Watch in FLEETA**, **Save picture** and the last 7 days of events |
+| **Places stopped** button | Every place the car stopped at that day, newest first, with the time it got there, the time it left and how long it stayed. Pick **Today**, **Yesterday** or any of the last 7 days. Tap a place to open it in Google Maps |
 
 Every detail screen has a **History** button for Home Assistant's own history view.
-The detail screens use your Home Assistant history (7 days), so nothing extra is
-asked of FLEETA. FLEETA sends the speed every few minutes, so the speed graph is an
-outline of the drive rather than every change.
+The detail screens use your Home Assistant history (7 days); only the Last trip
+map asks FLEETA, for that trip's GPS track. FLEETA sends the speed every few
+minutes, so the speed graph is an outline of the drive rather than every change.
 
 **Live** and **Recorded** open the FLEETA website, where you watch the camera and
 its recordings. **FLEETA app** opens the FLEETA app's page in the App Store on an
 iPhone or iPad and Google Play on Android (the FLEETA website on a computer).
-**Places stopped** opens a dashboard page of your choice; it only shows when you
-set one.
+**Places stopped** works out the stops by itself from your Home Assistant history,
+so there is nothing to set up. Places are named from your zones, so adding a zone
+for somewhere the car often goes (Settings › Areas, labels & zones › Zones) names
+it there from then on, earlier days included. A stop elsewhere shows as
+**Unnamed stop**. FLEETA sends the position and speed every few minutes, so a stop
+of only a minute or two may not show, except in a small zone (200 m or less) such
+as a school or a shop.
 
 | Option | Default | What it does |
 |---|---|---|
 | Car | first FLEETA car | Which dashcam to show |
 | Name | the car's name | A different name for the card |
 | Place shown under the name | Zone | **Zone** shows Home, Work or Away from your zones. **Street and town** shows, for example, "Westminster, London" (see Privacy) |
-| Route trail | 24 hours | Hours of route drawn when the card opens. 0 for none |
-| Light or dark map | Light | Light, Dark, or follow your theme |
-| Map style | Default | Home Assistant's own map styles: Default, Colourful, Natural, Muted, Grey, Toner (black and white) or Neon (dark). Needs Home Assistant 2026.11 or newer; Neon needs 2026.12 |
-| Route colour | Home Assistant's colour | Pick any colour for the route and the car marker |
-| Show route trail buttons on the card | on | **Off**, **1h**, **6h**, **12h**, **24h**, **3d** and **7d** buttons under the map change how much route is shown. The period you pick is kept on that phone or computer until you change the card's Route trail setting |
+| Hours of route shown | 24 hours | How much of the day the route shows when the card opens: **Off**, 1 to 10, 12, 14, 16, 18, 20, 22 or 24 hours. It never goes back past midnight |
+| Map colours | Light | Light, Colourful, Grey, Dark, or **Follow my theme** |
+| Route colour | red | The latest drive's colour; earlier drives are paler shades of it |
+| Trace: moving, Trace: stopped, Trace: guessed or unknown | green, red, yellow | The **Trace** car's colours |
+| Show the day, hours, Trace and settings controls | on | The date, hours, **Trace** and settings controls under the map |
 | Show the map | on | Turn off for a smaller card with just the tiles |
-| Show the Footage and FLEETA app buttons | on | The **Footage** (Live, Recorded) and **FLEETA app** buttons under the map |
-| Places stopped page | none | A dashboard page for the **Places stopped** button, for example `/dashboard-home/stops`. Leave empty to hide the button |
+| Show the Footage, Places stopped and FLEETA app buttons | on | The **Footage** (Live, Recorded), **Places stopped** and **FLEETA app** buttons under the map. With them off, the Status screen's **7 days** still opens Places stopped |
+| Your own stops page (optional) | none | Only if you keep your own dashboard page of stops: its address, for example `/dashboard-home/stops`. The Places stopped screen then has a **Your stops page** button |
+
+Each person's own **FLEETA settings** (above) take priority over these for them.
+Cards set up before 1.6.0 keep working: the old map styles are matched to the
+nearest new map colours, and the old 3d and 7d route periods become 24 hours.
 
 In YAML the card is simply:
 
@@ -209,15 +265,35 @@ your allowance.
 - The last trip is read once when a drive ends (and every few hours), and a
   picture only when a new event with video arrives, so these use very few of your
   monthly API calls.
+- The route on the card uses the dashcam's GPS track from FLEETA, read only when
+  a card shows the route. A finished trip's track is read once and remembered
+  until Home Assistant restarts. Today's trips are checked again at most every
+  10 minutes, and only after the car has moved. It stops asking FLEETA when 95%
+  of the month's allowance is used; the route then uses Home Assistant's own history.
 - Everything that comes back from FLEETA is checked before Home Assistant sees
   it. Text is cleaned and shortened, and numbers must be in a sensible range.
-- The FLEETA Car card only talks to your own Home Assistant. The one exception is
+- The map pictures come through Home Assistant's own map service on Home
+  Assistant 2026.11 and newer. On older versions they come straight from
+  OpenStreetMap (`tile.openstreetmap.org`), which then sees which area is being
+  looked at, as with Home Assistant's own map card.
+- **Guess roads when offline** is off until you turn it on. When on, Home
+  Assistant (not your phone) sends the two ends of each gap in the route, each gap
+  once, to the free OpenStreetMap routing service run by FOSSGIS
+  (`routing.openstreetmap.de`), at most one request a second, and pauses if the
+  service asks it to slow down. FOSSGIS keeps a log
+  of the requests. Nothing else about the car or you is sent. Turn it off and
+  nothing is sent.
+- Each person's **FLEETA settings** are saved in Home Assistant for that user.
+- Apart from the map pictures, the FLEETA Car card only talks to your own Home
+  Assistant. The one exception is
   the optional **Street and town** place setting: then the card sends the car's
   position to OpenStreetMap (`nominatim.openstreetmap.org`) to look up the street
   and town, at most once a minute, and remembers the answers on that device. In a
   zone such as Home it shows the zone name and looks nothing up. It is off by default.
   The **Live**, **Recorded**, **FLEETA app** and **Watch in FLEETA** buttons only
   open the FLEETA website or app store page when you tap them; nothing is sent with them.
+  Tapping a place on the **Places stopped** screen opens Google Maps at that position,
+  so Google gets that one position; nothing is sent unless you tap a place.
 - **Download diagnostics** removes the key, camera serial numbers, camera names
   and GPS positions, so it is safe to share when asking for help.
 
@@ -231,6 +307,8 @@ your allowance.
 | "monthly API allowance is used up" | Updates resume on the 1st. Raise the update interval option to use fewer calls |
 | Last GPS fix is hours old | Normal while the car is parked; FLEETA only sends a new position when it moves |
 | Battery shows Unknown | FLEETA reports a battery pack but no level. It fills in if FLEETA sends one |
+| Part of the route is a straight dashed line | The camera was offline there. Turn on **Guess roads when offline** (card cog, or the FLEETA account device) to follow the likeliest road |
+| An older day has only a rough route | That day is older than your FLEETA plan keeps the GPS track, so the route uses the positions Home Assistant saved |
 
 To report a problem, open an [issue](https://github.com/0xwilko/ha-fleeta/issues)
 and attach **Download diagnostics** from the integration's **⋮** menu.

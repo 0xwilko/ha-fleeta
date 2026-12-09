@@ -54,6 +54,14 @@
       "last_event_picture": {
         "default": "mdi:image"
       }
+    },
+    "switch": {
+      "guess_roads": {
+        "default": "mdi:map-marker-path",
+        "state": {
+          "off": "mdi:vector-line"
+        }
+      }
     }
   }
 }

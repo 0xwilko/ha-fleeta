@@ -4,14 +4,12 @@
 (() => {
   const TAG = 'fleeta-card';
   if (customElements.get(TAG)) return;
-  const VERSION = '1.4.1';
+  const VERSION = '1.6.0';
 
   const DEFAULTS = {
-    place: 'zone', hours_to_show: 24, map_theme: 'light', map_style: 'default', trail_buttons: true, show_map: true,
+    place: 'zone', hours_to_show: 24, map_style: 'light', trail_buttons: true, show_map: true,
     show_links: true, places_path: '',
   };
-  // Home Assistant's own map styles (2026.11 and newer; Neon from 2026.12). An unknown one shows the default map.
-  const MAP_STYLES = ['default', 'colorful', 'natural', 'muted', 'gray', 'toner', 'neon'];
   const BAD = ['unavailable', 'unknown', ''];
 
   // Where the Footage and FLEETA app buttons go.
@@ -25,6 +23,18 @@
     return FLEETA_WEB;
   };
   const openUrl = (url) => { window.open(url, '_blank', 'noopener'); };
+  // A stop's position in Google Maps (opens the Google Maps app on a phone). Only used when a stop is tapped.
+  const mapLink = (lat, lon) => 'https://www.google.com/maps/search/?api=1&query=' + Number(lat).toFixed(5) + ',' + Number(lon).toFixed(5);
+
+  // Working out the places stopped at, from Home Assistant's history of the car's position, speed and status.
+  // FLEETA sends these every few minutes, so a stop is a run of readings in one place with the car seen still.
+  const STOP_MOVE_M = 120;               // readings this close together count as one place (GPS drifts a little)
+  const STOP_SLOW_KMH = 2;               // slower than this counts as still
+  const STOP_MIN_MS = 8 * 60000;         // a stop lasts at least this long (more than one reading)...
+  const STOP_SMALL_ZONE_M = 200;         // ...unless it is in a small named zone, such as a shop or a school
+  const STOP_OFFLINE_MS = 45 * 60000;    // camera offline this long in one place counts as parked
+  const STOP_LEAD_MS = 18 * 3600000;     // history read from before the day, to find when an overnight stop began
+  const TO_KMH = { mph: 1.609344, 'km/h': 1, 'm/s': 3.6, kn: 1.852 };
 
   // Labels used when Home Assistant has no translation to hand.
   const STATUS_TEXT = { driving: 'Driving', parked: 'Parked', offline: 'Offline' };
@@ -62,25 +72,103 @@
   };
   const clean = (s) => String(s == null ? '' : s).replace(/[<>]/g, '').trim().slice(0, 60);
 
-  // Route trail periods offered on the card, in hours.
-  const TRAIL_CHOICES = [[0, 'Off'], [1, '1h'], [6, '6h'], [12, '12h'], [24, '24h'], [72, '3d'], [168, '7d']];
+  // Hours of the chosen day the route shows. The route never goes back past midnight of that day.
+  const HOUR_CHOICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 22, 24];
+  const hourText = (h) => (h ? h + (h === 1 ? ' hour' : ' hours') : 'Off');
+  // The nearest choice to an hours value (older cards allowed up to 168).
+  const toHours = (v) => {
+    const n = Math.max(0, Math.min(24, Number(v)));
+    if (!isFinite(n)) return 24;
+    return HOUR_CHOICES.reduce((best, h) => (Math.abs(h - n) < Math.abs(best - n) ? h : best), 24);
+  };
   const TRAIL_KEY = 'fleeta-card-trail';
-  // The period picked on the card is kept in this browser until the card's own setting is changed.
+  // The hours picked on the card are kept in this browser until the default hours are changed.
   const trailKey = (c) => String(c.entity || 'first-car');
-  const trailRead = (c) => {
+  const trailRead = (c, base) => {
     try {
       const v = (JSON.parse(localStorage.getItem(TRAIL_KEY) || '{}') || {})[trailKey(c)];
-      if (v && v.base === c.hours_to_show && TRAIL_CHOICES.some(([h]) => h === v.value)) return v.value;
+      if (v && v.base === base && HOUR_CHOICES.includes(v.value)) return v.value;
     } catch (e) { /* storage unavailable */ }
     return null;
   };
-  const trailSave = (c, value) => {
+  const trailSave = (c, base, value) => {
     try {
       const all = JSON.parse(localStorage.getItem(TRAIL_KEY) || '{}') || {};
-      all[trailKey(c)] = { base: c.hours_to_show, value };
+      all[trailKey(c)] = { base, value };
       localStorage.setItem(TRAIL_KEY, JSON.stringify(all));
     } catch (e) { /* storage unavailable */ }
   };
+
+  // Map colours: the OpenStreetMap map, coloured on the device. The map pictures come through Home Assistant's
+  // own map service where it has one (2026.11 and newer), otherwise straight from OpenStreetMap.
+  const OSM_CREDIT = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors';
+  const ROAD_CREDIT = 'Roads guessed by <a href="https://routing.openstreetmap.de/about.html" target="_blank" rel="noopener">FOSSGIS</a> · '
+    + '<a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener">fix the map</a>';
+  const LOOKS = {
+    light: { name: 'Light', filter: 'grayscale(0.5) brightness(1.05) contrast(0.92)', dark: false },
+    colorful: { name: 'Colourful', filter: '', dark: false },
+    gray: { name: 'Grey', filter: 'grayscale(1) brightness(1.04) contrast(0.9)', dark: false },
+    dark: { name: 'Dark', filter: 'invert(0.9) hue-rotate(170deg) brightness(1.5) contrast(1.2) saturate(0.6)', dark: true },
+  };
+  const LOOK_CHOICES = [['light', 'Light'], ['colorful', 'Colourful'], ['gray', 'Grey'], ['dark', 'Dark'], ['auto', 'Follow my theme']];
+  // Map styles from Home Assistant's own map (card 1.3.5 to 1.5.x) and the nearest look here.
+  const OLD_LOOKS = { default: 'light', muted: 'light', toner: 'gray', natural: 'colorful', neon: 'dark' };
+  const TILE_DIRECT = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+  // Home Assistant's map service hands out a short-lived token for its map pictures, renewed every 20 minutes.
+  const tileState = { url: null, token: null, asked: null, listeners: new Set(), lastRenew: 0 };
+  const renewTileToken = async (hass) => {
+    const r = await hass.callWS({ type: 'map_tiles/access_token' });
+    if (!r || typeof r.token !== 'string' || !r.token) throw new Error('no map token');
+    if (r.token !== tileState.token) {
+      tileState.token = r.token;
+      tileState.listeners.forEach((fn) => fn(r.token));
+    }
+  };
+  const tileSource = (hass) => {
+    if (!tileState.asked) {
+      tileState.asked = (async () => {
+        const origin = String((hass.auth && hass.auth.data && hass.auth.data.hassUrl) || location.origin).replace(/\/+$/, '');
+        try {
+          await renewTileToken(hass);
+          tileState.url = origin + '/api/map_tiles/raster/{z}/{x}/{y}.png?token={token}';
+          tileState.hass = hass;
+          setInterval(() => renewTileToken(tileState.hass).catch(() => { /* the next one tries again */ }), 20 * 60000);
+        } catch (e) {
+          tileState.url = TILE_DIRECT;
+        }
+        return tileState;
+      })();
+    }
+    return tileState.asked;
+  };
+
+  // Colours. The route goes from a pale shade of the route colour (earliest) to the full colour (latest).
+  const ROUTE_COLOUR = '#e53935';
+  const TRACE_COLOURS = { moving: '#2ecc71', stopped: '#e53935', guess: '#f4c20d' };
+  const PREFS_KEY = 'fleeta-card';
+  const hexOk = (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+  const rgbOf = (c) => {
+    if (typeof c !== 'string') return [229, 57, 53];
+    let m = /^#([0-9a-f]{3})$/i.exec(c);
+    if (m) return m[1].split('').map((x) => parseInt(x + x, 16));
+    m = /^#([0-9a-f]{6})$/i.exec(c);
+    if (m) return [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16));
+    // A Home Assistant theme colour ("deep-orange") or a CSS colour name ("red"): let the browser work it out.
+    try {
+      const theme = getComputedStyle(document.documentElement).getPropertyValue('--' + c + '-color').trim();
+      const d = document.createElement('div');
+      d.style.color = theme || c;
+      if (!d.style.color) return [229, 57, 53];
+      document.body.appendChild(d);
+      const got = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(getComputedStyle(d).color);
+      d.remove();
+      if (got) return [Number(got[1]), Number(got[2]), Number(got[3])];
+    } catch (e) { /* fall through */ }
+    return [229, 57, 53];
+  };
+  const toHex = (c) => '#' + rgbOf(c).map((n) => n.toString(16).padStart(2, '0')).join('');
+  const mixRgb = (a, b, f) => a.map((x, i) => Math.round(x + (b[i] - x) * f));
+  const rgbText = (c) => 'rgb(' + c.join(',') + ')';
   // Route colour: the colour picker's [red, green, blue], a #hex colour, or a theme colour name such as "red".
   const toColour = (v) => {
     if (Array.isArray(v) && v.length === 3 && v.every((n) => Number.isFinite(Number(n)) && n >= 0 && n <= 255)) {
@@ -171,6 +259,23 @@
     try { return new Intl.DateTimeFormat(lang(h), { hour: '2-digit', minute: '2-digit', hour12: hour12(h) }).format(d); } catch (e) { return d.toTimeString().slice(0, 5); }
   };
   const dayStart = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x.getTime(); };
+  // A local date as YYYY-MM-DD (the date picker's format), and that day midnight to midnight.
+  const isoDay = (t) => {
+    const d = new Date(t);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  };
+  const dayOf = (iso) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
+    if (!m) return null;
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    const n = new Date(d);
+    n.setDate(n.getDate() + 1);
+    return { from: d.getTime(), to: n.getTime() };
+  };
+  // Today's route is asked for again this often while the card is open (FLEETA is only asked when the car moved).
+  const ROUTE_REFRESH_MS = 3 * 60000;
+  // While gaps are being matched to roads in the background, the route is asked for again this soon.
+  const PENDING_RETRY_MS = 12000;
   const dayName = (h, d) => {
     const diff = Math.round((dayStart(Date.now()) - dayStart(d)) / 86400000);
     if (diff === 0) return 'Today';
@@ -234,14 +339,22 @@
     --ha-card-border-radius:18px;--ha-card-border-width:0;--ha-card-box-shadow:none;--ha-card-background:transparent;
     box-shadow:0 0 0 1px rgba(140,165,255,.25)}
   .map.hide{display:none}
-  .trail{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px}
+  .trail{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
   .trail[hidden],.trail.hide{display:none}
-  .trail .lab{font-size:13.5px;color:#9db0da;margin-right:4px}
-  .trail button{font:inherit;font-size:13px;font-weight:600;line-height:1;padding:7px 11px;border-radius:14px;cursor:pointer;color:#cfd6e4;
+  .ctl .pick{display:flex;align-items:center;gap:6px;height:38px;padding:0 10px;border-radius:14px;color:#e6ecfb;cursor:pointer;
     background:linear-gradient(160deg,rgba(28,46,96,.85),rgba(16,28,62,.85));border:1px solid rgba(125,155,255,.24)}
-  .trail button.on{color:#fff;background:linear-gradient(160deg,#4b7cff,#1f46c8);border-color:rgba(160,190,255,.55);
-    box-shadow:0 0 10px rgba(70,120,255,.35)}
-  .trail button:focus-visible{outline:none;box-shadow:0 0 0 2px #6f95ff}
+  .ctl .pick ha-icon{flex:none;--mdc-icon-size:18px;color:#8fb0ff}
+  .ctl .pick:focus-within{box-shadow:0 0 0 2px #6f95ff}
+  .ctl input,.ctl select{font:inherit;font-size:14px;font-weight:600;color:#e6ecfb;background:transparent;border:0;outline:none;
+    color-scheme:dark;min-width:0;padding:0;cursor:pointer}
+  .ctl select option{color:#111;background:#fff}
+  .ctl .tb{font:inherit;display:flex;align-items:center;gap:6px;height:38px;padding:0 13px;border-radius:14px;font-size:14px;font-weight:700;
+    cursor:pointer;color:#e6ecfb;background:linear-gradient(160deg,rgba(40,64,128,.9),rgba(20,36,80,.9));border:1px solid rgba(140,170,255,.32)}
+  .ctl .tb ha-icon{--mdc-icon-size:18px;color:#8fb0ff}
+  .ctl .tb.on{color:#fff;background:linear-gradient(160deg,#35c47c,#1f9a5c);border-color:rgba(170,255,210,.6);box-shadow:0 0 10px rgba(53,196,124,.35)}
+  .ctl .tb.on ha-icon{color:#fff}
+  .ctl .tb:focus-visible{outline:none;box-shadow:0 0 0 2px #6f95ff}
+  .ctl .sb{width:38px;padding:0;justify-content:center;margin-left:auto}
   .map .none{display:flex;align-items:center;justify-content:center;height:180px;color:#5b6780;font-size:14px}
   .links{display:grid;gap:10px;margin-top:14px}
   .links.hide{display:none}
@@ -313,9 +426,11 @@
   .sz-s .pill span{display:none}
   .sz-s .pill ha-icon{--mdc-icon-size:20px}
   .sz-s .map{margin-top:12px}
-  .sz-s .trail{gap:5px}
-  .sz-s .trail .lab{font-size:13px}
-  .sz-s .trail button{font-size:12.5px;padding:6px 9px}
+  .sz-s .trail{gap:6px}
+  .sz-s .ctl .pick{padding:0 8px;gap:4px}
+  .sz-s .ctl input,.sz-s .ctl select{font-size:13px}
+  .sz-s .ctl .tb{padding:0 10px;font-size:13px}
+  .sz-s .ctl .sb{padding:0}
   .sz-s .links{gap:8px;margin-top:12px}
   .sz-s .lrow{gap:6px;padding:6px}
   .sz-s .lh span{font-size:15px}
@@ -390,6 +505,42 @@
   .it .a{flex:1;min-width:0;font-size:14px}
   .it .a small{display:block;color:#9db0da;font-size:12px;margin-top:1px}
   .it .b{flex:none;font-size:14px;font-weight:700}
+  .it.tap{cursor:pointer;border-radius:10px;outline:none}
+  .it.tap:hover .a{color:#dfe8ff}
+  .it.tap:focus-visible{box-shadow:0 0 0 2px #6f95ff}
+  .it .gi{--mdc-icon-size:16px;color:#7f93c4}
+  .it.home ha-icon:first-child{color:#35c47c}
+  .it.unnamed ha-icon:first-child{color:#9aa4b8}
+  .days{display:flex;flex-wrap:wrap;gap:6px;margin:2px 2px 4px}
+  .days button{font:inherit;font-size:13px;font-weight:600;padding:7px 11px;border-radius:14px;cursor:pointer;color:#cfd6e4;
+    background:rgba(10,20,48,.55);border:1px solid rgba(125,155,255,.24)}
+  .days button.on{color:#fff;background:linear-gradient(160deg,#4b7cff,#1f46c8);border-color:rgba(160,190,255,.55)}
+  .days button:focus-visible,.lnk:focus-visible{outline:none;box-shadow:0 0 0 2px #6f95ff}
+  .lnk{font:inherit;display:flex;align-items:center;gap:2px;padding:2px 0 2px 6px;border:0;background:none;cursor:pointer;
+    color:#8fb0ff;font-size:12.5px;font-weight:600;text-transform:none;letter-spacing:0}
+  .lnk ha-icon{--mdc-icon-size:16px}
+  .note{color:#8ea0c8;font-size:12.5px;line-height:1.45;margin:10px 2px 0}
+  .srow{padding:10px 0;border-top:1px solid rgba(125,155,255,.14)}
+  .ph + .srow{border-top:0;padding-top:2px}
+  .stop{display:flex;align-items:center;gap:10px}
+  .slab{flex:1;min-width:0;font-size:14.5px;font-weight:600;line-height:1.3}
+  .ssel{font:inherit;font-size:14px;color:#e6ecfb;background:rgba(10,20,48,.55);border:1px solid rgba(125,155,255,.3);border-radius:10px;
+    padding:7px 8px;color-scheme:dark;max-width:52%}
+  .ssel option{color:#111;background:#fff}
+  .scol{width:46px;height:32px;padding:2px;border:1px solid rgba(125,155,255,.3);border-radius:9px;background:rgba(10,20,48,.55);cursor:pointer}
+  .sval{font-size:14px;font-weight:700;color:#e6ecfb;text-align:right;max-width:55%}
+  .ib{flex:none;width:32px;height:32px;border-radius:16px;display:flex;align-items:center;justify-content:center;padding:0;cursor:pointer;
+    background:rgba(255,255,255,.06);border:1px solid rgba(160,190,255,.22);color:#9db8ff}
+  .ib.on{background:rgba(75,124,255,.35);color:#fff}
+  .ib ha-icon{--mdc-icon-size:18px}
+  .sinfo{margin-top:8px;font-size:13px;line-height:1.5;color:#c3cfea;background:rgba(10,20,48,.5);border-radius:10px;padding:9px 11px}
+  .sinfo[hidden]{display:none}
+  .tog{position:relative;flex:none;width:52px;height:30px;border-radius:15px;border:1px solid rgba(160,190,255,.35);background:#3a4566;cursor:pointer;padding:0}
+  .tog::after{content:'';position:absolute;top:4px;left:4px;width:20px;height:20px;border-radius:50%;background:#fff;transition:left .15s ease}
+  .tog.on{background:#35c47c;border-color:#8fe8b8}
+  .tog.on::after{left:26px}
+  .tog:disabled{opacity:.6;cursor:default}
+  .ib:focus-visible,.tog:focus-visible,.ssel:focus-visible,.scol:focus-visible{outline:none;box-shadow:0 0 0 2px #6f95ff}
   .acts{display:flex;gap:10px;margin-top:14px}
   .act{font:inherit;flex:1;display:flex;align-items:center;justify-content:center;gap:8px;min-height:46px;padding:6px 10px;border-radius:14px;
     font-size:14px;font-weight:600;color:#e6ecfb;cursor:pointer;
@@ -424,6 +575,357 @@
   @media (prefers-reduced-motion:reduce){.sheet,.scrim{transition:none}}
   `;
 
+  /* ======================================================================
+   * The card's own route map, drawn with Leaflet (served by the integration).
+   * ==================================================================== */
+  const MAP_LIB = '/fleeta/leaflet/';
+  const MAP_LIB_VER = '1.9.4';
+  let mapLib = null;
+  // Load Leaflet once for the page. Another card's Leaflet (window.L) is put back straight after.
+  const loadMapLib = () => {
+    if (mapLib) return mapLib;
+    mapLib = (async () => {
+      const before = window.L;
+      const css = fetch(MAP_LIB + 'leaflet.css?v=' + MAP_LIB_VER).then((r) => (r.ok ? r.text() : '')).catch(() => '');
+      await new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = MAP_LIB + 'leaflet.js?v=' + MAP_LIB_VER;
+        s.onload = resolve;
+        s.onerror = () => reject(new Error('map library did not load'));
+        document.head.appendChild(s);
+      });
+      const L = window.L;
+      if (!L || typeof L.map !== 'function' || L === before) throw new Error('map library not found');
+      if (typeof L.noConflict === 'function') L.noConflict();
+      return { L, css: await css };
+    })();
+    mapLib.catch(() => { mapLib = null; });
+    return mapLib;
+  };
+
+  const MAP_CSS = `
+  .rmhost{position:relative}
+  .rmap{width:100%;aspect-ratio:16/10;min-height:180px;background:#dfe6ee;z-index:0}
+  .rmap.dark{background:#1d2230}
+  .rmap .leaflet-control-attribution{font-size:9px;line-height:1.3;max-width:78%;padding:1px 5px;background:rgba(255,255,255,.72);color:#333}
+  .rmap.dark .leaflet-control-attribution{background:rgba(20,24,36,.75);color:#c9d1e6}
+  .rmap.dark .leaflet-control-attribution a{color:#9db8ff}
+  .rmap .leaflet-control-zoom a{width:30px;height:30px;line-height:30px;font-size:18px}
+  .car-pin{width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;
+    background:linear-gradient(160deg,#4b7cff,#1f46c8);border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.45)}
+  .car-pin ha-icon{--mdc-icon-size:20px;color:#fff}
+  .trace-car{width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+    border:2px solid #fff;box-shadow:0 1px 6px rgba(0,0,0,.55);transition:background-color .2s ease}
+  .trace-car ha-icon{--mdc-icon-size:13px;color:#fff}
+  .tlabel{position:absolute;top:8px;right:8px;z-index:500;display:flex;align-items:center;gap:6px;padding:5px 10px;border-radius:12px;
+    font:600 12.5px/1.2 var(--ha-font-family-body,Roboto,sans-serif);color:#fff;background:rgba(8,14,30,.78);pointer-events:none}
+  .tlabel[hidden]{display:none}
+  .tlabel i{display:inline-block;width:10px;height:10px;border-radius:50%;border:1.5px solid #fff}
+  .rnote{position:absolute;left:8px;bottom:22px;z-index:500;padding:4px 9px;border-radius:10px;font:500 12px/1.3 var(--ha-font-family-body,Roboto,sans-serif);
+    color:#fff;background:rgba(8,14,30,.72);pointer-events:none}
+  .rnote[hidden]{display:none}
+  `;
+
+  const ARROW_GAP_PX = 70;
+  const MAX_ARROWS = 160;
+  const STOP_PLAY_S = 0.9;
+  const END_HOLD_S = 1.5;
+
+  class RouteMap {
+    constructor(L, host, css, opts) {
+      this.L = L;
+      this.host = host;
+      this.opts = opts || {};
+      const root = host.getRootNode();
+      if (root && root.appendChild && !(root.querySelector && root.querySelector('style[data-fleeta-map]'))) {
+        const st = document.createElement('style');
+        st.setAttribute('data-fleeta-map', '');
+        st.textContent = (css || '') + MAP_CSS;
+        root.appendChild(st);
+      }
+      host.textContent = '';
+      host.classList.add('rmhost');
+      this.box = mk('div', 'rmap');
+      this.label = mk('div', 'tlabel');
+      this.label.hidden = true;
+      this.note = mk('div', 'rnote');
+      this.note.hidden = true;
+      add(host, this.box, this.label, this.note);
+      this.map = L.map(this.box, { zoomControl: true, attributionControl: true, preferCanvas: true, scrollWheelZoom: false, zoomSnap: 0.5, tap: false });
+      this.map.attributionControl.setPrefix(false);
+      this.render = L.canvas({ padding: 0.4 });
+      this.zones = L.layerGroup().addTo(this.map);
+      this.lines = L.layerGroup().addTo(this.map);
+      this.arrows = L.layerGroup().addTo(this.map);
+      this.map.setView([52, 0], 5);
+      this.map.on('moveend', () => this._drawArrows());
+      this.segs = [];
+      this.colour = ROUTE_COLOUR;
+      if (typeof ResizeObserver !== 'undefined') {
+        this.ro = new ResizeObserver(() => { if (this.map) this.map.invalidateSize({ pan: false }); });
+        this.ro.observe(this.box);
+      }
+    }
+
+    destroy() {
+      this.trace(false);
+      if (this.ro) this.ro.disconnect();
+      if (this.onToken) tileState.listeners.delete(this.onToken);
+      if (this.map) this.map.remove();
+      this.map = null;
+    }
+
+    // The map pictures (src from tileSource) and their colours.
+    setLook(look, darkTheme, src) {
+      if (!this.map) return;
+      const key = look === 'auto' ? (darkTheme ? 'dark' : 'colorful') : (LOOKS[look] ? look : 'light');
+      if (src && src.url && src.url !== this.tileUrl) {
+        this.tileUrl = src.url;
+        if (this.tiles) this.tiles.remove();
+        this.tiles = this.L.tileLayer(src.url, { token: src.token || '', maxNativeZoom: 19, maxZoom: 20, attribution: OSM_CREDIT }).addTo(this.map);
+        this.tiles.bringToBack();
+        if (!this.onToken) {
+          // A new token: draw the pictures again with it.
+          this.onToken = (token) => { if (this.tiles) { this.tiles.options.token = token; this.tiles.redraw(); } };
+          tileState.listeners.add(this.onToken);
+        }
+        // A refused picture usually means an old token: ask for a new one (at most every 30 seconds).
+        this.tiles.on('tileerror', () => {
+          if (!tileState.hass || Date.now() - tileState.lastRenew < 30000) return;
+          tileState.lastRenew = Date.now();
+          renewTileToken(tileState.hass).catch(() => { /* try again later */ });
+        });
+      }
+      if (key === this.lookKey) return;
+      this.lookKey = key;
+      const t = LOOKS[key];
+      this.map.getPane('tilePane').style.filter = t.filter || '';
+      this.box.classList.toggle('dark', !!t.dark);
+    }
+
+    // Your zones, faintly: home green, the others orange.
+    setZones(list) {
+      const key = JSON.stringify(list);
+      if (key === this.zonesKey || !this.map) return;
+      this.zonesKey = key;
+      this.zones.clearLayers();
+      list.forEach((z) => {
+        this.L.circle([z.lat, z.lon], { renderer: this.render, radius: z.r, color: z.home ? '#35c47c' : '#ff9800', weight: 1, opacity: 0.7, fillOpacity: 0.07, interactive: false }).addTo(this.zones);
+      });
+    }
+
+    // The car where it is now (today only).
+    setCar(pos, title) {
+      if (!this.map) return;
+      if (!pos) { if (this.car) { this.car.remove(); this.car = null; } return; }
+      if (!this.car) {
+        const el = add(mk('div', 'car-pin'), mkIcon('mdi:car'));
+        el.title = title || '';
+        this.car = this.L.marker([pos.lat, pos.lon], { icon: this.L.divIcon({ html: el, className: '', iconSize: [34, 34], iconAnchor: [17, 17] }), zIndexOffset: 1000, keyboard: false });
+        this.car.on('click', () => { if (this.opts.onCar) this.opts.onCar(); });
+        this.car.addTo(this.map);
+      } else this.car.setLatLng([pos.lat, pos.lon]);
+      this.carPos = pos;
+    }
+
+    showNote(text) {
+      this.note.textContent = text || '';
+      this.note.hidden = !text;
+    }
+
+    // segments: [{kind: 'track'|'road'|'line', points: [[ms, lat, lon], ...]}]
+    setRoute(segments, colour, fit) {
+      if (!this.map) return;
+      const segs = (segments || []).filter((s) => s && Array.isArray(s.points) && s.points.length);
+      // The same route again (a refresh with nothing new): leave the drawing and Trace as they are.
+      const sig = (colour || ROUTE_COLOUR) + '|' + segs.map((s) => s.kind + ':' + s.points.length + ':' + s.points[0][0] + ':' + s.points[s.points.length - 1][0]).join(',');
+      if (sig === this.sig) { if (fit) this.fit(); return; }
+      this.sig = sig;
+      this.segs = segs;
+      this.colour = colour || ROUTE_COLOUR;
+      let t0 = Infinity, t1 = -Infinity;
+      this.segs.forEach((s) => s.points.forEach((p) => { if (p[0] < t0) t0 = p[0]; if (p[0] > t1) t1 = p[0]; }));
+      this.t0 = isFinite(t0) ? t0 : 0;
+      this.t1 = isFinite(t1) ? t1 : 0;
+      const base = rgbOf(this.colour);
+      this.full = base;
+      this.pale = mixRgb(base, [255, 255, 255], 0.75);
+      const credit = this.segs.some((s) => s.kind === 'road');
+      if (credit !== this.roadCredit) {
+        if (credit) this.map.attributionControl.addAttribution(ROAD_CREDIT);
+        else this.map.attributionControl.removeAttribution(ROAD_CREDIT);
+        this.roadCredit = credit;
+      }
+      this._drawLines();
+      this._drawArrows();
+      if (fit) this.fit();
+      // Roads filled in while Trace plays: carry on from the same moment.
+      if (this.traceOn) this._startTrace(true);
+    }
+
+    fit() {
+      if (!this.map) return;
+      const pts = this.segs.flatMap((s) => s.points.map((p) => [p[1], p[2]]));
+      if (this.carPos) pts.push([this.carPos.lat, this.carPos.lon]);
+      if (pts.length > 1) this.map.fitBounds(pts, { padding: [24, 24], maxZoom: 16 });
+      else if (pts.length === 1) this.map.setView(pts[0], 15);
+    }
+
+    _colAt(t) {
+      const f = this.t1 > this.t0 ? Math.max(0, Math.min(1, (t - this.t0) / (this.t1 - this.t0))) : 1;
+      return rgbText(mixRgb(this.pale, this.full, Math.pow(f, 0.85)));
+    }
+
+    _drawLines() {
+      this.lines.clearLayers();
+      const L = this.L;
+      this.segs.forEach((seg) => {
+        const pts = seg.points;
+        const guess = seg.kind !== 'track';
+        // Short pieces, so the colour can darken along the way.
+        const size = guess ? Math.max(2, pts.length) : 6;
+        for (let i = 0; i < pts.length - 1; i += size - 1) {
+          const piece = pts.slice(i, i + size);
+          if (piece.length < 2) break;
+          L.polyline(piece.map((p) => [p[1], p[2]]), {
+            renderer: this.render, color: this._colAt(piece[Math.floor(piece.length / 2)][0]), weight: 4, opacity: 0.95,
+            dashArray: guess ? '7 7' : null, lineCap: guess ? 'butt' : 'round', lineJoin: 'round', interactive: false,
+          }).addTo(this.lines);
+        }
+      });
+      const first = this.segs.length ? this.segs[0].points[0] : null;
+      if (first) {
+        L.circleMarker([first[1], first[2]], { renderer: this.render, radius: 4, color: '#ffffff', weight: 1.5, fillColor: this._colAt(first[0]), fillOpacity: 1, interactive: false }).addTo(this.lines);
+      }
+    }
+
+    // Small arrows along the route showing the way the car went, spaced on the screen, redrawn on zoom.
+    _drawArrows() {
+      if (!this.map) return;
+      this.arrows.clearLayers();
+      const L = this.L, map = this.map;
+      const size = map.getSize();
+      let count = 0;
+      // Spaced along the whole route, carrying on from one piece to the next.
+      let left = ARROW_GAP_PX / 2;
+      this.segs.forEach((seg) => {
+        const pts = seg.points;
+        for (let i = 0; i < pts.length - 1 && count < MAX_ARROWS; i += 1) {
+          const a = map.latLngToContainerPoint([pts[i][1], pts[i][2]]);
+          const b = map.latLngToContainerPoint([pts[i + 1][1], pts[i + 1][2]]);
+          const dx = b.x - a.x, dy = b.y - a.y;
+          const len = Math.hypot(dx, dy);
+          if (len < 0.5) continue;
+          let pos = left;
+          const ux = dx / len, uy = dy / len;
+          while (pos <= len && count < MAX_ARROWS) {
+            const x = a.x + ux * pos, y = a.y + uy * pos;
+            if (x > -20 && y > -20 && x < size.x + 20 && y < size.y + 20) {
+              const t = pts[i][0] + (pts[i + 1][0] - pts[i][0]) * (pos / len);
+              const corners = [[x + ux * 5, y + uy * 5], [x - ux * 4 + uy * 4, y - uy * 4 - ux * 4], [x - ux * 4 - uy * 4, y - uy * 4 + ux * 4]];
+              L.polygon(corners.map((q) => map.containerPointToLatLng(L.point(q[0], q[1]))), {
+                renderer: this.render, color: '#ffffff', weight: 1, opacity: 0.9, fillColor: this._colAt(t), fillOpacity: 1, interactive: false,
+              }).addTo(this.arrows);
+              count += 1;
+            }
+            pos += ARROW_GAP_PX;
+          }
+          left = pos - len;
+        }
+      });
+    }
+
+    /* ----- Trace: a small car drives the route in time order, again and again ----- */
+    trace(on, colours, label) {
+      this.traceOn = !!on;
+      if (colours) this.traceCol = colours;
+      if (label) this.traceText = label;
+      if (!on) {
+        if (this.raf) cancelAnimationFrame(this.raf);
+        this.raf = null;
+        this.traceStart = null;
+        if (this.tcar) { this.tcar.remove(); this.tcar = null; }
+        this.label.hidden = true;
+        return;
+      }
+      this._startTrace();
+    }
+
+    _timeline() {
+      const spans = [];
+      this.segs.forEach((seg) => {
+        const guess = seg.kind !== 'track';
+        for (let i = 0; i < seg.points.length - 1; i += 1) {
+          const a = seg.points[i], b = seg.points[i + 1];
+          const sec = Math.max(0, (b[0] - a[0]) / 1000);
+          const m = metres(a[1], a[2], b[1], b[2]);
+          const state = guess ? 'guess' : m < 30 && sec > 60 ? 'stopped' : 'moving';
+          const last = spans[spans.length - 1];
+          if (state === 'stopped' && last && last.state === 'stopped') { last.t1 = b[0]; last.b = b; continue; }
+          spans.push({ state, t0: a[0], t1: b[0], a, b, sec });
+        }
+      });
+      spans.sort((x, y) => x.t0 - y.t0);
+      const moving = spans.filter((x) => x.state !== 'stopped').reduce((n, x) => n + x.sec, 0);
+      const playMoving = Math.max(8, Math.min(45, moving / 240));
+      const scale = moving > 0 ? playMoving / moving : 0;
+      let at = 0;
+      spans.forEach((x) => {
+        x.p0 = at;
+        at += x.state === 'stopped' ? STOP_PLAY_S : x.sec * scale;
+        x.p1 = at;
+      });
+      return { spans, total: at };
+    }
+
+    _startTrace(keep) {
+      if (this.raf) cancelAnimationFrame(this.raf);
+      this.raf = null;
+      this.tl = this._timeline();
+      if (!this.tl.spans.length || !this.map) {
+        this.label.hidden = false;
+        this.label.textContent = 'Nothing to trace for this time';
+        if (this.tcar) { this.tcar.remove(); this.tcar = null; }
+        return;
+      }
+      if (!this.tcar) {
+        this.tcarEl = add(mk('div', 'trace-car'), mkIcon('mdi:car'));
+        this.tcar = this.L.marker([this.tl.spans[0].a[1], this.tl.spans[0].a[2]], {
+          icon: this.L.divIcon({ html: this.tcarEl, className: '', iconSize: [22, 22], iconAnchor: [11, 11] }), zIndexOffset: 2000, interactive: false, keyboard: false,
+        }).addTo(this.map);
+      }
+      this.label.hidden = false;
+      if (!keep || !this.traceStart) this.traceStart = performance.now();
+      const startAt = this.traceStart;
+      const loop = (now) => {
+        if (!this.traceOn || !this.map) return;
+        const tl = this.tl;
+        let p = ((now - startAt) / 1000) % (tl.total + END_HOLD_S);
+        if (p > tl.total) p = tl.total;
+        let lo = 0, hi = tl.spans.length - 1;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (tl.spans[mid].p1 < p) lo = mid + 1; else hi = mid; }
+        const s = tl.spans[lo];
+        const f = s.p1 > s.p0 ? Math.max(0, Math.min(1, (p - s.p0) / (s.p1 - s.p0))) : 1;
+        const lat = s.state === 'stopped' ? s.b[1] : s.a[1] + (s.b[1] - s.a[1]) * f;
+        const lon = s.state === 'stopped' ? s.b[2] : s.a[2] + (s.b[2] - s.a[2]) * f;
+        this.tcar.setLatLng([lat, lon]);
+        const col = (this.traceCol || TRACE_COLOURS)[s.state] || TRACE_COLOURS.moving;
+        if (this.tcarEl.style.backgroundColor !== col) this.tcarEl.style.backgroundColor = col;
+        const t = s.t0 + (s.t1 - s.t0) * f;
+        const text = (this.traceText ? this.traceText(t) : new Date(t).toTimeString().slice(0, 5)) + ' · ' + (s.state === 'stopped' ? 'Stopped' : s.state === 'guess' ? 'Guessed' : 'Moving');
+        if (this.lastLabel !== text + col) {
+          this.lastLabel = text + col;
+          this.label.textContent = '';
+          const dot = mk('i');
+          dot.style.background = col;
+          add(this.label, dot, document.createTextNode(text));
+        }
+        this.raf = requestAnimationFrame(loop);
+      };
+      this.raf = requestAnimationFrame(loop);
+    }
+  }
+
   class FleetaCard extends HTMLElement {
     constructor() {
       super();
@@ -432,6 +934,12 @@
       this._mapCfg = '';
       this._hist = {};
       this._sheet = null;
+      this._rm = null;          // the route map
+      this._route = null;       // the last route asked for: {key, at, data}
+      this._dayPick = null;     // null = today (follows midnight), else 'YYYY-MM-DD'
+      this._trace = false;
+      this._prefs = null;       // this person's own settings (saved in Home Assistant)
+      this._onPrefs = (e) => { if (e.detail && e.detail.from !== this) { this._prefs = e.detail.prefs; this._prefsChanged(); } };
     }
 
     static getStubConfig(hass) {
@@ -444,23 +952,28 @@
         entity: 'Car (FLEETA dashcam)',
         name: 'Name (leave empty to use the car name)',
         place: 'Place shown under the name',
-        hours_to_show: 'Route trail',
-        map_theme: 'Light or dark map',
-        map_style: 'Map style',
+        hours_to_show: 'Hours of route shown',
+        map_style: 'Map colours',
         trail_color: 'Route colour',
-        trail_buttons: 'Show route trail buttons on the card',
+        trace_moving_color: 'Trace: moving',
+        trace_stopped_color: 'Trace: stopped',
+        trace_guess_color: 'Trace: guessed or unknown',
+        trail_buttons: 'Show the day, hours, Trace and settings controls',
         show_map: 'Show the map',
-        show_links: 'Show the Footage and FLEETA app buttons',
-        places_path: 'Places stopped page',
+        show_links: 'Show the Footage, Places stopped and FLEETA app buttons',
+        places_path: 'Your own stops page (optional)',
       };
       const HELP = {
         place: 'Street and town looks the position up on OpenStreetMap, so the position is sent to them.',
-        hours_to_show: 'Hours of route to draw when the card opens. 0 for none.',
-        trail_color: 'Colours the route and the car marker. Leave unset for Home Assistant\'s own colour.',
-        trail_buttons: 'Off, 1h, 6h, 12h, 24h, 3d and 7d buttons under the map. A period picked there is kept on that device.',
-        map_style: 'Needs Home Assistant 2026.11 or newer. Neon needs 2026.12 and is always dark.',
-        show_links: 'Live and Recorded open the FLEETA website. FLEETA app opens the App Store on iPhone and Google Play on Android.',
-        places_path: 'A dashboard page for the Places stopped button, for example /dashboard-home/stops. Leave empty to hide that button.',
+        hours_to_show: 'How much of the day the route shows when the card opens. It never goes back past midnight.',
+        trail_color: 'The latest drive is drawn in this colour, earlier ones in paler shades of it. Red if not set.',
+        trail_buttons: 'A date to look back at, the hours to show, Trace (a small car drives the route) and the FLEETA settings screen.',
+        map_style: 'The OpenStreetMap map in Light, Colourful, Grey or Dark colours, or following your theme.',
+        trace_moving_color: 'The Trace car\'s colour while the car is moving. Green if not set.',
+        trace_stopped_color: 'The Trace car\'s colour while the car is stopped. Red if not set.',
+        trace_guess_color: 'The Trace car\'s colour where the position is guessed (camera offline) or unknown. Yellow if not set.',
+        show_links: 'Live and Recorded open the FLEETA website. Places stopped lists where the car stopped over the last 7 days. FLEETA app opens the App Store on iPhone and Google Play on Android.',
+        places_path: 'Places stopped works out the stops for you, with nothing to set up. Only if you keep your own dashboard page of stops, put its address here (for example /dashboard-home/stops) and the Places stopped screen gets a button to open it.',
       };
       return {
         schema: [
@@ -471,23 +984,13 @@
             { value: 'address', label: 'Street and town (OpenStreetMap)' },
           ] } } },
           { name: '', type: 'grid', schema: [
-            { name: 'hours_to_show', selector: { number: { min: 0, max: 168, step: 1, mode: 'box', unit_of_measurement: 'h' } } },
-            { name: 'map_theme', selector: { select: { mode: 'dropdown', options: [
-              { value: 'light', label: 'Light' },
-              { value: 'dark', label: 'Dark' },
-              { value: 'auto', label: 'Follow my theme' },
-            ] } } },
+            { name: 'hours_to_show', selector: { select: { mode: 'dropdown', options: HOUR_CHOICES.map((h) => ({ value: String(h), label: hourText(h) })) } } },
+            { name: 'map_style', selector: { select: { mode: 'dropdown', options: LOOK_CHOICES.map(([value, label]) => ({ value, label })) } } },
           ] },
-          { name: 'map_style', selector: { select: { mode: 'dropdown', options: [
-            { value: 'default', label: 'Default' },
-            { value: 'colorful', label: 'Colourful' },
-            { value: 'natural', label: 'Natural' },
-            { value: 'muted', label: 'Muted' },
-            { value: 'gray', label: 'Grey' },
-            { value: 'toner', label: 'Toner (black and white)' },
-            { value: 'neon', label: 'Neon (dark)' },
-          ] } } },
           { name: 'trail_color', selector: { color_rgb: {} } },
+          { name: 'trace_moving_color', selector: { color_rgb: {} } },
+          { name: 'trace_stopped_color', selector: { color_rgb: {} } },
+          { name: 'trace_guess_color', selector: { color_rgb: {} } },
           { name: 'trail_buttons', selector: { boolean: {} } },
           { name: 'show_map', selector: { boolean: {} } },
           { name: 'show_links', selector: { boolean: {} } },
@@ -509,11 +1012,18 @@
     setConfig(config) {
       if (!config || typeof config !== 'object') throw new Error('FLEETA card: invalid configuration');
       const c = Object.assign({}, DEFAULTS, config);
-      c.hours_to_show = Math.max(0, Math.min(168, Number(c.hours_to_show) || 0));
+      c.hours_to_show = toHours(c.hours_to_show);
       if (!['zone', 'address'].includes(c.place)) c.place = 'zone';
-      if (!['light', 'dark', 'auto'].includes(c.map_theme)) c.map_theme = 'light';
-      if (!MAP_STYLES.includes(c.map_style)) c.map_style = 'default';
+      // Map styles from earlier versions (Home Assistant's own map) become the nearest look.
+      if (!LOOKS[c.map_style] && c.map_style !== 'auto') {
+        let look = OLD_LOOKS[c.map_style] || 'light';
+        if (look === 'light' && (c.map_theme === 'dark' || c.map_theme === 'auto')) look = c.map_theme;
+        c.map_style = look;
+      }
       c.trail_color = toColour(c.trail_color);
+      c.trace_moving_color = toColour(c.trace_moving_color);
+      c.trace_stopped_color = toColour(c.trace_stopped_color);
+      c.trace_guess_color = toColour(c.trace_guess_color);
       c.trail_buttons = c.trail_buttons !== false;
       c.show_links = c.show_links !== false;
       c.places_path = toPath(c.places_path);
@@ -521,7 +1031,9 @@
       this._built = false;
       this._mapCfg = '';
       this._map = null;
-      this._trailPick = trailRead(c);
+      if (this._rm) { this._rm.destroy(); this._rm = null; }
+      this._forgetRoute();
+      this._trailPick = null;
       this._closeSheet(true);
       if (this._hass) this._render(true);
     }
@@ -539,16 +1051,94 @@
     getGridOptions() { return { columns: 12, min_columns: 6, rows: 'auto' }; }
 
     connectedCallback() {
+      clearTimeout(this._dropTimer);
       clearInterval(this._timer);
       // keep "5 min ago" style times fresh
       this._timer = setInterval(() => this._render(true), 30000);
       this._watchSize();
+      window.addEventListener('fleeta-prefs', this._onPrefs);
+      if (this._hass && this._config) this._render(true);
     }
     disconnectedCallback() {
       clearInterval(this._timer);
       this._timer = null;
       if (this._ro) this._ro.disconnect();
+      // Trace stops while the card is not on screen, and carries on when it is back.
+      if (this._rm) this._rm.trace(false);
+      window.removeEventListener('fleeta-prefs', this._onPrefs);
       this._closeSheet(true);
+      clearTimeout(this._pendTimer);
+      // Gone for good, not just moved on the page: free the map.
+      clearTimeout(this._dropTimer);
+      this._dropTimer = setTimeout(() => {
+        if (this.isConnected || !this._rm) return;
+        this._rm.destroy();
+        this._rm = null;
+        this._mapPlaced = false;
+        this._forgetRoute();
+      }, 10000);
+    }
+    // Forget the route shown and any answer still on its way.
+    _forgetRoute() {
+      this._route = null;
+      this._routeBusy = null;
+      this._routeSeq = (this._routeSeq || 0) + 1;
+      this._pendTries = 0;
+      clearTimeout(this._pendTimer);
+    }
+
+    /* ---------- this person's own settings (the FLEETA settings screen) ---------- */
+    // Kept in Home Assistant for the signed-in person, so they follow them to every device.
+    static _cleanPrefs(v) {
+      const p = {};
+      if (!v || typeof v !== 'object') return p;
+      if (LOOKS[v.look] || v.look === 'auto') p.look = v.look;
+      if (hexOk(v.colour)) p.colour = v.colour.toLowerCase();
+      if (HOUR_CHOICES.includes(v.hours)) p.hours = v.hours;
+      ['moving', 'stopped', 'guess'].forEach((k) => { if (hexOk(v[k])) p[k] = v[k].toLowerCase(); });
+      return p;
+    }
+    async _loadPrefs() {
+      if (this._prefsAsked || !this._hass) return;
+      this._prefsAsked = true;
+      let v = null;
+      try {
+        const r = await this._hass.callWS({ type: 'frontend/get_user_data', key: PREFS_KEY });
+        v = r ? r.value : null;
+      } catch (e) {
+        try { v = JSON.parse(localStorage.getItem(PREFS_KEY) || 'null'); } catch (e2) { v = null; }
+      }
+      this._prefs = FleetaCard._cleanPrefs(v);
+      this._prefsChanged();
+    }
+    async _savePrefs(next) {
+      this._prefs = FleetaCard._cleanPrefs(next);
+      window.dispatchEvent(new CustomEvent('fleeta-prefs', { detail: { prefs: this._prefs, from: this } }));
+      this._prefsChanged();
+      try {
+        await this._hass.callWS({ type: 'frontend/set_user_data', key: PREFS_KEY, value: this._prefs });
+      } catch (e) {
+        try { localStorage.setItem(PREFS_KEY, JSON.stringify(this._prefs)); } catch (e2) { /* nowhere to keep it */ }
+      }
+    }
+    _prefsChanged() {
+      if (this._hass && this._config) this._render(true);
+      this._fillSheet(true);
+    }
+    // What this person sees: their own settings over the card's.
+    _eff() {
+      const c = this._config || DEFAULTS;
+      const p = this._prefs || {};
+      return {
+        look: p.look || c.map_style || 'light',
+        colour: p.colour || (c.trail_color ? toHex(c.trail_color) : ROUTE_COLOUR),
+        hours: HOUR_CHOICES.includes(p.hours) ? p.hours : c.hours_to_show,
+        trace: {
+          moving: p.moving || (c.trace_moving_color ? toHex(c.trace_moving_color) : TRACE_COLOURS.moving),
+          stopped: p.stopped || (c.trace_stopped_color ? toHex(c.trace_stopped_color) : TRACE_COLOURS.stopped),
+          guess: p.guess || (c.trace_guess_color ? toHex(c.trace_guess_color) : TRACE_COLOURS.guess),
+        },
+      };
     }
 
     /* ---------- fitting the card's width ---------- */
@@ -618,6 +1208,18 @@
       return out;
     }
 
+    _account() {
+      const h = this._hass;
+      const out = {};
+      const want = { guess_roads: ['switch.', 'guess'], api_calls_used: ['sensor.', 'calls'], update_interval: ['sensor.', 'interval'] };
+      Object.values(h.entities || {}).forEach((x) => {
+        const w = x.platform === 'fleeta' && want[x.translation_key];
+        if (w && x.entity_id.startsWith(w[0]) && h.states[x.entity_id]) out[w[1]] = x.entity_id;
+      });
+      if (!out.guess && h.states['switch.fleeta_guess_roads_when_offline']) out.guess = 'switch.fleeta_guess_roads_when_offline';
+      return out;
+    }
+
     /* ---------- wording, with fallbacks when Home Assistant has no translation ---------- */
     _fmt(s) {
       const h = this._hass;
@@ -660,17 +1262,24 @@
       return EVENT_TEXT[type] || clean(words(type)) || 'Event';
     }
     _zoneAt(lat, lon) {
+      const hit = this._zoneHit(lat, lon);
+      return hit ? hit.name : null;
+    }
+    // The smallest of your zones that a position is in, with its radius in metres.
+    _zoneHit(lat, lon) {
       const h = this._hass;
-      if (!isFinite(lat) || !isFinite(lon) || lat === null || lon === null) return null;
+      if (lat === null || lon === null || !isFinite(lat) || !isFinite(lon)) return null;
       let best = null;
       Object.keys(h.states).forEach((id) => {
         if (!id.startsWith('zone.')) return;
         const a = h.states[id].attributes || {};
-        if (!isFinite(a.latitude) || !isFinite(a.longitude)) return;
+        if (a.latitude == null || a.longitude == null || !isFinite(a.latitude) || !isFinite(a.longitude)) return;
         const r = Number(a.radius) || 0;
-        if (metres(lat, lon, a.latitude, a.longitude) <= r && (!best || r < best.r)) best = { r, name: clean(a.friendly_name) || words(id.slice(5)) };
+        if (metres(lat, lon, a.latitude, a.longitude) <= r && (!best || r < best.r)) {
+          best = { id, r, name: id === 'zone.home' ? this._zoneText('home') : clean(a.friendly_name) || words(id.slice(5)) };
+        }
       });
-      return best ? best.name : null;
+      return best;
     }
     // Distance and speed values, rounded the way a person would say them.
     _numText(s, dp) {
@@ -696,7 +1305,12 @@
           <div class="pill"><ha-icon icon="mdi:cloud-check-outline"></ha-icon><span></span></div>
         </div>
         <div class="map"></div>
-        <div class="trail" role="group" aria-label="Route trail"><span class="lab">Route trail</span></div>
+        <div class="trail ctl" role="group" aria-label="Route">
+          <label class="pick p-day" title="Day to show"><ha-icon icon="mdi:calendar-month-outline"></ha-icon><input type="date" aria-label="Day to show"></label>
+          <label class="pick p-hrs" title="Hours of the day to show"><ha-icon icon="mdi:clock-outline"></ha-icon><select aria-label="Hours of the day to show"></select></label>
+          <button class="tb t-trace" type="button" aria-pressed="false" title="Trace: a small car drives the route"><ha-icon icon="mdi:play"></ha-icon><span>Trace</span></button>
+          <button class="tb sb t-set" type="button" title="FLEETA settings" aria-label="FLEETA settings"><ha-icon icon="mdi:cog-outline"></ha-icon></button>
+        </div>
         <div class="links">
           <div class="lrow l-foot">
             <div class="lh"><ha-icon icon="mdi:video"></ha-icon><span>Footage</span></div>
@@ -746,41 +1360,74 @@
         const go = b.getAttribute('data-go');
         if (go === 'live' || go === 'recorded') openUrl(FLEETA_WEB);
         else if (go === 'app') openUrl(appLink());
-        else if (go === 'places' && this._config.places_path) this._navigate(this._config.places_path);
+        else if (go === 'places') this._openSheet('places', b);
       }));
-      this._el.trailBtns = TRAIL_CHOICES.map(([h, label]) => {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.textContent = label;
-        b.title = h === 0 ? 'No route trail' : 'Route for the last ' + label;
-        b.addEventListener('click', (e) => { e.stopPropagation(); this._setTrail(h); });
-        this._el.trail.appendChild(b);
-        return [h, b];
+      // Day, hours, Trace and settings under the map.
+      const el = this._el;
+      el.day = q('.p-day input');
+      el.hrs = q('.p-hrs select');
+      el.traceBtn = q('.t-trace');
+      el.traceIcon = q('.t-trace ha-icon');
+      el.setBtn = q('.t-set');
+      HOUR_CHOICES.forEach((hrs) => {
+        const o = mk('option', '', hourText(hrs));
+        o.value = String(hrs);
+        el.hrs.appendChild(o);
       });
+      el.day.addEventListener('change', () => this._pickDay(el.day.value));
+      el.hrs.addEventListener('change', () => this._setTrail(Number(el.hrs.value)));
+      el.traceBtn.addEventListener('click', (e) => { e.stopPropagation(); this._toggleTrace(); });
+      el.setBtn.addEventListener('click', (e) => { e.stopPropagation(); this._openSheet('settings', el.setBtn); });
       if (this.isConnected) this._watchSize();
     }
 
-    /* ---------- route trail ---------- */
+    /* ---------- day, hours and Trace ---------- */
+    // Hours shown: picked on the card (kept on this device), else this person's or the card's default.
     _trailHours() {
-      return this._trailPick != null ? this._trailPick : this._config.hours_to_show;
+      const base = this._eff().hours;
+      if (this._trailBase !== base) {
+        this._trailBase = base;
+        this._trailPick = trailRead(this._config, base);
+      }
+      return this._trailPick != null ? this._trailPick : base;
     }
     _paintTrail() {
       const c = this._config;
       const el = this._el;
+      if (!el || !el.day) return;
       el.trail.classList.toggle('hide', c.show_map === false || !c.trail_buttons);
-      const now = this._trailHours();
-      el.trailBtns.forEach(([h, b]) => {
-        b.classList.toggle('on', h === now);
-        b.setAttribute('aria-pressed', h === now ? 'true' : 'false');
-      });
+      const hrs = String(this._trailHours());
+      if (el.hrs.value !== hrs) el.hrs.value = hrs;
+      const today = isoDay(Date.now());
+      const back = this._dayRange(Math.max(1, Math.min(3650, this._routeDays || 90)));
+      el.day.max = today;
+      el.day.min = isoDay(back.from);
+      if (this.shadowRoot.activeElement !== el.day) el.day.value = this._dayPick || today;
+      el.traceBtn.classList.toggle('on', this._trace);
+      el.traceBtn.setAttribute('aria-pressed', this._trace ? 'true' : 'false');
+      el.traceIcon.setAttribute('icon', this._trace ? 'mdi:stop' : 'mdi:play');
     }
     _setTrail(h) {
-      if (!this._config || !TRAIL_CHOICES.some(([x]) => x === h)) return;
+      if (!this._config || !HOUR_CHOICES.includes(h)) return;
       this._trailPick = h;
-      trailSave(this._config, h);
+      trailSave(this._config, this._eff().hours, h);
       this._paintTrail();
       const id = this._hass && this._tracker();
       if (id) this._ensureMap(id);
+    }
+    // A past day to look back at; today (or nothing) follows today, midnight to midnight.
+    _pickDay(value) {
+      const today = isoDay(Date.now());
+      const ok = /^\d{4}-\d{2}-\d{2}$/.test(value || '');
+      this._dayPick = ok && value < today ? (value < this._el.day.min ? this._el.day.min : value) : null;
+      this._paintTrail();
+      const id = this._hass && this._tracker();
+      if (id) this._ensureMap(id);
+    }
+    _toggleTrace() {
+      this._trace = !this._trace;
+      this._paintTrail();
+      if (this._rm) this._rm.trace(this._trace, this._eff().trace, (t) => clock(this._hass, new Date(t)));
     }
     _moreInfo(entityId) {
       this.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId }, bubbles: true, composed: true }));
@@ -797,22 +1444,143 @@
       window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } }));
     }
 
+    // Home Assistant's own map card, only if the card's own map cannot load.
     _mapConfig(trackerId, hours, zoom) {
-      const c = this._config;
+      const eff = this._eff();
       const cfg = {
         type: 'map',
-        entities: [Object.assign({ entity: trackerId, label_mode: 'icon' }, c.trail_color ? { color: c.trail_color } : {})],
+        entities: [{ entity: trackerId, label_mode: 'icon', color: eff.colour }],
         hours_to_show: hours,
-        theme_mode: c.map_theme,
+        theme_mode: eff.look === 'dark' ? 'dark' : eff.look === 'auto' ? 'auto' : 'light',
         default_zoom: zoom,
         auto_fit: true,
         aspect_ratio: '16:10',
       };
-      if (c.map_style !== 'default') cfg.map_style = c.map_style;
+      if (eff.look === 'colorful') cfg.map_style = 'colorful';
       return cfg;
     }
 
+    /* ---------- the route map ---------- */
     async _ensureMap(trackerId) {
+      const c = this._config;
+      const box = this._el.map;
+      box.classList.toggle('hide', c.show_map === false);
+      if (c.show_map === false) return;
+      if (this._rmFailed) { this._ensureHaMap(trackerId); return; }
+      if (!this._rm) {
+        if (this._rmLoading) return;
+        this._rmLoading = true;
+        let lib = null;
+        try { lib = await loadMapLib(); } catch (e) { lib = null; }
+        this._rmLoading = false;
+        if (this._rm || !this._el || this._el.map !== box) return;
+        try {
+          if (!lib) throw new Error('no map library');
+          this._rm = new RouteMap(lib.L, box, lib.css, { onCar: () => { const id = this._ids && this._ids.tracker; if (id) this._moreInfo(id); } });
+        } catch (e) {
+          this._rmFailed = true;
+          this._ensureHaMap(trackerId);
+          return;
+        }
+      }
+      this._paintMap(trackerId);
+    }
+
+    _zoneList() {
+      const h = this._hass;
+      return Object.keys(h.states).filter((id) => id.startsWith('zone.')).sort().map((id) => {
+        const a = h.states[id].attributes || {};
+        if (a.passive || a.latitude == null || a.longitude == null || !isFinite(a.latitude) || !isFinite(a.longitude)) return null;
+        return { lat: Number(a.latitude), lon: Number(a.longitude), r: Math.max(5, Number(a.radius) || 100), home: id === 'zone.home' };
+      }).filter((z) => z);
+    }
+
+    _paintMap(trackerId) {
+      const h = this._hass;
+      const rm = this._rm;
+      if (!rm || !h) return;
+      const eff = this._eff();
+      const darkTheme = !!(h.themes && h.themes.darkMode);
+      rm.setLook(eff.look, darkTheme);
+      tileSource(h).then((src) => { if (this._rm === rm) rm.setLook(this._eff().look, darkTheme, src); });
+      rm.setZones(this._zoneList());
+      const a = ((h.states[trackerId] || {}).attributes) || {};
+      const live = !this._dayPick && a.latitude != null && a.longitude != null && isFinite(a.latitude) && isFinite(a.longitude);
+      rm.setCar(live ? { lat: Number(a.latitude), lon: Number(a.longitude) } : null, this._el.name.textContent || 'Car');
+      if (!rm.segs.length && !this._mapPlaced && live) { this._mapPlaced = true; rm.fit(); }
+      if (this._route && this._route.data && rm.colour !== eff.colour) rm.setRoute(this._route.data.segments, eff.colour, false);
+      rm.traceCol = eff.trace;
+      if (this._trace && !rm.traceOn) rm.trace(true, eff.trace, (t) => clock(this._hass, new Date(t)));
+      this._loadRoute(trackerId);
+    }
+
+    // The time the route covers: the chosen day, the last N hours of it (up to now for today).
+    _routeWindow() {
+      const hours = this._trailHours();
+      if (!hours) return null;
+      const now = Date.now();
+      const day = this._dayPick ? dayOf(this._dayPick) : this._dayRange(0);
+      if (!day) return null;
+      const live = !this._dayPick;
+      const end = live ? now : Math.min(day.to, now);
+      const start = Math.max(day.from, end - hours * 3600000);
+      return { start, end, live, key: (this._dayPick || 'today ' + isoDay(day.from)) + '|' + hours };
+    }
+
+    async _loadRoute(trackerId, again) {
+      const rm = this._rm;
+      const h = this._hass;
+      if (!rm || !h) return;
+      const w = this._routeWindow();
+      if (!w) {
+        if (!this._route || this._route.key !== 'off') {
+          this._forgetRoute();
+          this._route = { key: 'off', at: Date.now(), data: null };
+          rm.setRoute([], this._eff().colour, false);
+          rm.showNote('');
+        }
+        return;
+      }
+      const same = this._route && this._route.key === w.key;
+      // This very window is already on its way.
+      if (this._routeBusy === w.key) return;
+      if (!again && same && (!w.live || Date.now() - this._route.at < ROUTE_REFRESH_MS)) {
+        // Back to what is drawn: an answer on its way for another choice is not wanted now.
+        if (this._routeBusy) { this._routeBusy = null; this._routeSeq = (this._routeSeq || 0) + 1; }
+        return;
+      }
+      const seq = (this._routeSeq || 0) + 1;
+      this._routeSeq = seq;
+      this._routeBusy = w.key;
+      if (!same) rm.showNote('Loading the route…');
+      let data = null;
+      try {
+        data = await h.callWS({ type: 'fleeta/route', entity_id: trackerId, start_time: new Date(w.start).toISOString(), end_time: new Date(w.end).toISOString() });
+      } catch (e) {
+        data = null;
+      }
+      // Only the answer for the latest choice is drawn.
+      if (this._routeSeq !== seq || this._rm !== rm) return;
+      this._routeBusy = null;
+      this._route = { key: w.key, at: Date.now(), data };
+      if (data && isFinite(data.days)) this._routeDays = Number(data.days);
+      const segs = data && Array.isArray(data.segments) ? data.segments : [];
+      rm.setRoute(segs, this._eff().colour, !same);
+      rm.showNote(!data ? 'The route is not available just now' : !segs.length ? 'No driving in this time' : '');
+      this._paintTrail();
+      // Gaps still being matched to roads in the background: ask again shortly (for a few minutes at most).
+      clearTimeout(this._pendTimer);
+      if (data && data.pending > 0) {
+        this._pendTries = same ? (this._pendTries || 0) + 1 : 0;
+        if (this._pendTries < 20) {
+          this._pendTimer = setTimeout(() => { if (this._rm === rm && this.isConnected) this._loadRoute(trackerId, true); }, PENDING_RETRY_MS);
+        }
+      } else {
+        this._pendTries = 0;
+      }
+    }
+
+    async _ensureHaMap(trackerId) {
       const c = this._config;
       const box = this._el.map;
       box.classList.toggle('hide', c.show_map === false);
@@ -853,6 +1621,9 @@
       el.head.hidden = false; el.map.hidden = false; el.trail.hidden = false; el.tiles.hidden = false; el.links.hidden = false; el.msg.hidden = true;
       const ids = this._related(trackerId);
       ids.tracker = trackerId;
+      // The FLEETA account's own entities: road guessing switch, API calls, update interval.
+      if (force || !this._acctIds || !this._acctIds.guess) this._acctIds = this._account();
+      Object.assign(ids, this._acctIds);
       this._ids = ids;
 
       // only redraw when one of our entities has changed (or the clock ticks)
@@ -861,6 +1632,7 @@
       this._last = watch;
       this._ensureMap(trackerId);
       this._paintTrail();
+      this._loadPrefs();
 
       const st = (k) => (ids[k] ? h.states[ids[k]] : null);
       const ok = (s) => !!s && !BAD.includes(s.state);
@@ -885,8 +1657,8 @@
       const c = this._config;
       el.links.classList.toggle('hide', !c.show_links);
       el.lname.textContent = name;
-      el.places.hidden = !c.places_path;
-      el.carRow.classList.toggle('one', !c.places_path);
+      el.places.hidden = false;
+      el.carRow.classList.remove('one');
 
       // tiles
       el.statusVal.textContent = ok(status) ? this._statusText(status.state) : '-';
@@ -1012,8 +1784,10 @@
         data[id] = (raw[id] || []).map((x) => ({
           s: x.s != null ? x.s : x.state,
           a: x.a || x.attributes || {},
+          // t: when the state last changed. u: when this reading arrived (a new position keeps the same state).
           t: (x.lc != null ? x.lc : x.lu != null ? x.lu : Date.parse(x.last_changed) / 1000) * 1000,
-        })).filter((r) => isFinite(r.t));
+          u: (x.lu != null ? x.lu : Date.parse(x.last_updated || x.last_changed) / 1000) * 1000,
+        })).filter((r) => isFinite(r.t)).sort((a, b) => a.u - b.u || a.t - b.t);
       });
       this._hist[key] = { at: Date.now(), data };
       const keys = Object.keys(this._hist);
@@ -1080,7 +1854,7 @@
       root.append(style, wrap);
       document.body.appendChild(host);
 
-      const s = { kind, host, wrap, sheet, body, bdg, tTitle, tValue, from, data: {}, sig: null, mapEl: null, range: 'trip' };
+      const s = { kind, host, wrap, sheet, body, bdg, tTitle, tValue, from, data: {}, sig: null, mapEl: null, range: 'trip', day: 0, token: 0 };
       this._sheet = s;
       const close = () => this._closeSheet(false);
       x.addEventListener('click', close);
@@ -1133,7 +1907,10 @@
       if (!s) return;
       this._sheet = null;
       document.removeEventListener('keydown', s.onKey);
-      const gone = () => { if (s.host.parentNode) s.host.parentNode.removeChild(s.host); };
+      const gone = () => {
+        if (s.host.parentNode) s.host.parentNode.removeChild(s.host);
+        if (s.routeMap) { s.routeMap.destroy(); s.routeMap = null; }
+      };
       if (now) gone();
       else {
         s.wrap.classList.remove('open');
@@ -1154,10 +1931,22 @@
       const tStart = Date.parse(ta.started_at);
       const tEnd = Date.parse(ta.ended_at) || now;
       const jobs = [];
-      const want = (name, p) => jobs.push(p.then((d) => { s.data[name] = d; }).catch(() => { s.data[name] = null; }));
+      // A screen can ask again (another day picked); only the latest answer is kept.
+      const token = s.token;
+      const want = (name, p) => jobs.push(p.then((d) => { if (s.token === token) s.data[name] = d; })
+        .catch(() => { if (s.token === token) s.data[name] = null; }));
       if (s.kind === 'status') {
         want('status', this._history([ids.status], week, null, false));
-        want('tracker', this._history([ids.tracker], Math.min(today, now - 3 * 3600000) - 3600000, null, false));
+        // Positions (with their attributes) and speed, to work out today's stops.
+        want('track', this._history([ids.tracker], today - STOP_LEAD_MS, null, true));
+        want('speedDay', this._history([ids.speed], today - STOP_LEAD_MS, null, false));
+      } else if (s.kind === 'places') {
+        const { from, to } = this._dayRange(s.day);
+        const end = Math.min(to + STOP_LEAD_MS, now);
+        const until = end >= now - 60000 ? null : end;
+        want('track', this._history([ids.tracker], from - STOP_LEAD_MS, until, true));
+        want('speedDay', this._history([ids.speed], from - STOP_LEAD_MS, until, false));
+        want('statusDay', this._history([ids.status], from - STOP_LEAD_MS, until, false));
       } else if (s.kind === 'speed') {
         if (isFinite(tStart)) {
           want('speedTrip', this._history([ids.speed], tStart - 120000, tEnd + 120000, false));
@@ -1182,7 +1971,17 @@
         if (ea.latitude == null && isFinite(et)) want('evPlace', this._history([ids.tracker], et - 1800000, Math.min(now, et + 300000), false));
       }
       await Promise.all(jobs);
-      if (this._sheet === s) { s.loaded = true; this._fillSheet(true); }
+      if (this._sheet === s && s.token === token) { s.loaded = true; this._fillSheet(true); }
+    }
+
+    // Local midnight to midnight, `back` days ago (0 = today). Follows clock changes.
+    _dayRange(back) {
+      const d = new Date();
+      d.setHours(0, 0, 0, 0);
+      d.setDate(d.getDate() - (Number(back) || 0));
+      const n = new Date(d);
+      n.setDate(n.getDate() + 1);
+      return { from: d.getTime(), to: n.getTime() };
     }
 
     // Keep an open screen up to date when the car's entities change.
@@ -1204,6 +2003,8 @@
         speed: ['speed', 'status', 'tracker', 'trip'],
         trip: ['trip', 'speed'],
         event: ['event', 'picture', 'speed'],
+        places: ['tracker', 'status', 'speed'],
+        settings: ['guess'],
       };
       const sig = WATCH[s.kind].map((k) => ids[k] && h.states[ids[k]]);
       if (!force && s.sig && sig.every((x, i) => x === s.sig[i])) return;
@@ -1214,6 +2015,8 @@
       if (s.kind === 'status') this._sheetStatus(s, frag, name);
       else if (s.kind === 'speed') this._sheetSpeed(s, frag, name);
       else if (s.kind === 'trip') this._sheetTrip(s, frag, name);
+      else if (s.kind === 'places') this._sheetPlaces(s, frag, name);
+      else if (s.kind === 'settings') this._sheetSettings(s, frag);
       else this._sheetEvent(s, frag);
       s.body.textContent = '';
       s.body.appendChild(frag);
@@ -1327,33 +2130,21 @@
       }
       frag.appendChild(p);
 
-      // Today's stops, newest first.
-      const tr = s.data.tracker && s.data.tracker[ids.tracker];
-      const places = tr ? this._stretches(tr, today - 4 * 3600000, now) : null;
-      const sp = this._panel("Today's stops");
-      if (!tod) sp.appendChild(s.loaded ? mk('div', 'muted', 'No stops recorded today.') : this._loading());
+      // Today's stops, newest first. "7 days" opens the Places stopped screen.
+      const more = mk('button', 'lnk');
+      more.type = 'button';
+      add(more, document.createTextNode('7 days'), mkIcon('mdi:chevron-right'));
+      more.setAttribute('aria-label', 'Places stopped, last 7 days');
+      more.addEventListener('click', () => this._openSheet('places', s.from));
+      const sp = this._panel("Today's stops", more);
+      const track = s.data.track && s.data.track[ids.tracker];
+      const stops = track ? this._stops(track, s.data.speedDay && s.data.speedDay[ids.speed], rows, today - STOP_LEAD_MS, now) : null;
+      if (!stops) sp.appendChild(s.loaded ? mk('div', 'muted', 'No stops recorded today.') : this._loading());
       else {
-        const stops = [];
-        tod.forEach((x) => {
-          if (x.s === 'driving' || BAD.includes(x.s)) return;
-          const last = stops[stops.length - 1];
-          if (last && last.to === x.from) last.to = x.to;
-          else stops.push({ from: x.from, to: x.to });
-        });
-        stops.reverse().slice(0, 12).forEach((x, i, arr) => {
-          const mid = x.from + (x.to - x.from) / 2;
-          const at = places ? this._stateAt(places, Math.min(mid, now - 1000)) : null;
-          const label = at ? this._stopName(at) : (i === 0 && tracker ? this._stopName(tracker.state) : 'Stop');
-          const icon = at === 'home' || (!at && i === 0 && tracker && tracker.state === 'home') ? 'mdi:home' : 'mdi:map-marker';
-          const open = x.to >= now - 60000;
-          const first = x.from <= today && i === arr.length - 1;
-          // A stop that is still going on may have started before today.
-          const begun = open && since != null && cur !== 'driving' ? Math.min(since, x.from) : x.from;
-          const small = open ? 'Since ' + (begun >= today ? clock(h, new Date(begun)) : when(h, begun))
-            : first ? 'Until ' + clock(h, new Date(x.to)) : clock(h, new Date(x.from)) + ' – ' + clock(h, new Date(x.to));
-          sp.appendChild(this._item(icon, label, small, first && !open ? '' : span(x.to - begun)));
-        });
-        if (!stops.length) sp.appendChild(mk('div', 'muted', 'Driving all day so far.'));
+        const list = stops.filter((x) => x.to > today).reverse();
+        const day = this._dayRange(0);
+        list.slice(0, 12).forEach((x) => sp.appendChild(this._stopItem(x, day.from, day.to, now)));
+        if (!list.length) sp.appendChild(mk('div', 'muted', 'No stops yet today.'));
       }
       frag.appendChild(sp);
 
@@ -1366,6 +2157,363 @@
         { icon: 'mdi:map-search-outline', label: 'Show on map', primary: true, run: () => this._sheetMoreInfo(ids.tracker) },
         ids.status ? { icon: 'mdi:history', label: 'History', run: () => this._sheetMoreInfo(ids.status) } : null,
       ]));
+    }
+
+    /* ---------- Places stopped ---------- */
+    // Where the car stopped between start and end, oldest first, worked out from Home Assistant's history:
+    // the device tracker's positions (rows with attributes), the speed and the status.
+    // FLEETA sends a reading every few minutes, so a stop is a run of readings in one place (within STOP_MOVE_M)
+    // where the car was seen still: under STOP_SLOW_KMH, Parked, or with the camera offline for a long time.
+    // One still reading can be a moment at traffic lights, so a stop must also last longer than one reading,
+    // unless it is in a small zone such as a shop or a school.
+    _stops(track, speedRows, statusRows, start, end) {
+      const h = this._hass;
+      const now = Date.now();
+      const sp = this._ids && this._ids.speed && h.states[this._ids.speed];
+      const toKmh = TO_KMH[(sp && sp.attributes && sp.attributes.unit_of_measurement) || 'km/h'] || 1;
+      const pts = [];
+      (track || []).forEach((r) => {
+        const a = r.a || {};
+        const t = r.u != null && isFinite(r.u) ? r.u : r.t;
+        if (a.latitude == null || a.longitude == null || BAD.includes(r.s)) return;
+        const lat = Number(a.latitude), lon = Number(a.longitude);
+        if (!isFinite(t) || !isFinite(lat) || !isFinite(lon) || t > end) return;
+        pts.push({ t: Math.max(t, start), s: r.s, lat, lon, fs: a.fleeta_status });
+      });
+      pts.sort((a, b) => a.t - b.t);
+
+      // Runs of readings in one place.
+      const segs = [];
+      pts.forEach((p) => {
+        const cur = segs[segs.length - 1];
+        if (cur && metres(cur.lat, cur.lon, p.lat, p.lon) <= STOP_MOVE_M) { cur.pts.push(p); return; }
+        if (cur) cur.to = p.t;
+        segs.push({ from: p.t, to: end, lat: p.lat, lon: p.lon, pts: [p] });
+      });
+
+      // True if any reading in force during [a, b) passes the test.
+      const during = (rows, a, b, test) => {
+        let inForce = null;
+        for (const r of rows || []) {
+          if (r.t <= a + 10000) { inForce = r; continue; }
+          if (r.t >= b) break;
+          if (test(r.s)) return true;
+        }
+        return !!inForce && test(inForce.s);
+      };
+      const slow = (v) => v != null && !BAD.includes(v) && isFinite(Number(v)) && Number(v) * toKmh < STOP_SLOW_KMH;
+      const moving = (v) => v != null && !BAD.includes(v) && isFinite(Number(v)) && !slow(v);
+      const valueAt = (rows, t) => {
+        let v = null;
+        for (const r of rows || []) { if (r.t <= t) v = r.s; else break; }
+        return v;
+      };
+      segs.forEach((g) => {
+        // Pulling away: a later reading in the same place that is already moving ends the stop there.
+        for (let i = 1; i < g.pts.length; i += 1) {
+          if (g.pts[i].fs !== 'parked' && moving(valueAt(speedRows, g.pts[i].t + 10000))) { g.to = g.pts[i].t; break; }
+        }
+        g.open = g.to >= end && end >= now - 60000;
+        g.cut = !g.open && g.to >= end;
+        g.early = g.from <= start + 1000;
+        g.dur = g.to - g.from;
+        g.still = during(speedRows, g.from, g.to, slow) || during(statusRows, g.from, g.to, (v) => v === 'parked')
+          || g.pts.some((p) => p.fs === 'parked');
+        // Camera offline in one place for a long time: parked with the camera asleep.
+        g.asleep = !g.still && (g.open || g.cut || g.dur >= STOP_OFFLINE_MS)
+          && (during(statusRows, g.from, g.to, (v) => v === 'offline') || g.pts.some((p) => p.fs === 'offline'));
+      });
+
+      // How far apart readings come while driving, so a stop is always longer than one reading.
+      const gaps = segs.filter((g) => !g.still && !g.asleep && !g.open && g.dur > 0 && g.dur < 40 * 60000)
+        .map((g) => g.dur).sort((a, b) => a - b);
+      const minDur = Math.max(STOP_MIN_MS, (gaps.length ? gaps[Math.floor(gaps.length / 2)] : 0) * 1.6);
+
+      const stops = [];
+      segs.forEach((g) => {
+        if (!g.still && !g.asleep) return;
+        const zone = this._zoneHit(g.lat, g.lon);
+        const small = !!zone && zone.r <= STOP_SMALL_ZONE_M;
+        if (g.dur < minDur && !g.early && !(small && g.still)) return;
+        const last = stops[stops.length - 1];
+        // The same place again straight after (moving about a big car park): one stop.
+        const same = last && last.to >= g.from - 120000 && (zone && last.zone ? zone.id === last.zone.id
+          : !zone && !last.zone && metres(last.lat, last.lon, g.lat, g.lon) <= 300);
+        if (same) { last.to = g.to; last.open = g.open; last.cut = g.cut; return; }
+        stops.push({ from: g.from, to: g.to, open: g.open, cut: g.cut, early: g.early, lat: g.lat, lon: g.lon, state: g.pts[0].s, zone });
+      });
+      return stops;
+    }
+
+    // A stop's name and icon: your zone (as it is now, so a newly named place shows its name),
+    // else the zone it was in at the time, else the street when that setting is on and already looked up.
+    _stopPlace(st) {
+      if (st.zone) {
+        const home = st.zone.id === 'zone.home';
+        return { name: st.zone.name, icon: home ? 'mdi:home' : 'mdi:map-marker', cls: home ? 'home' : '' };
+      }
+      if (st.state && st.state !== 'not_home') {
+        const home = st.state === 'home';
+        return { name: this._zoneText(st.state), icon: home ? 'mdi:home' : 'mdi:map-marker', cls: home ? 'home' : '' };
+      }
+      if (this._config.place === 'address') {
+        const key = st.lat.toFixed(3) + ',' + st.lon.toFixed(3);
+        const known = geoMem.get(key) || geoRead()[key];
+        if (known) return { name: clean(known), icon: 'mdi:map-marker', cls: '' };
+      }
+      return { name: 'Unnamed stop', icon: 'mdi:map-marker-question-outline', cls: 'unnamed' };
+    }
+
+    // One stop as a line: place, when, how long. Tapping it opens the place in Google Maps.
+    _stopItem(st, dFrom, dTo, now) {
+      const h = this._hass;
+      const place = this._stopPlace(st);
+      const at = (t) => (t >= dFrom && t < dTo ? clock(h, new Date(t)) : when(h, t));
+      let small, right = '';
+      if (st.early) small = st.open ? 'All day so far' : st.to < dTo ? 'Until ' + at(st.to) : 'All day';
+      else if (st.open) { small = 'Since ' + at(st.from); right = span(now - st.from); }
+      else if (st.cut) small = 'From ' + at(st.from);
+      else { small = at(st.from) + ' – ' + at(st.to); right = span(st.to - st.from); }
+      const row = this._item(place.icon, place.name, small, right);
+      row.classList.add('tap');
+      if (place.cls) row.classList.add(place.cls);
+      row.tabIndex = 0;
+      row.setAttribute('role', 'link');
+      row.setAttribute('aria-label', place.name + ', ' + small + (right ? ', ' + right : '') + '. Opens Google Maps.');
+      row.title = 'Open in Google Maps';
+      row.appendChild(mkIcon('mdi:open-in-new', 'gi'));
+      const go = () => openUrl(mapLink(st.lat, st.lon));
+      row.addEventListener('click', go);
+      row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+      return row;
+    }
+
+    _sheetPlaces(s, frag, name) {
+      const h = this._hass;
+      const ids = this._ids;
+      const c = this._config;
+      const now = Date.now();
+      this._head(s, 'mdi:map-marker-multiple', 'Places stopped', name);
+      const day = this._dayRange(s.day);
+      const track = s.data.track && s.data.track[ids.tracker];
+      const stops = track && track.length
+        ? this._stops(track, s.data.speedDay && s.data.speedDay[ids.speed], s.data.statusDay && s.data.statusDay[ids.status],
+          day.from - STOP_LEAD_MS, Math.min(day.to + STOP_LEAD_MS, now))
+        : null;
+      const list = stops ? stops.filter((x) => x.to > day.from && x.from < day.to) : null;
+      const n = list ? list.length : null;
+      frag.appendChild(this._hero(n == null ? (s.loaded ? '0' : '…') : String(n), n === 1 ? 'stop' : 'stops'));
+      let dateText;
+      try { dateText = new Intl.DateTimeFormat(lang(h), { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(day.from)); } catch (e) { dateText = new Date(day.from).toDateString(); }
+      frag.appendChild(mk('div', 'sub', (s.day === 0 ? 'Today, ' : s.day === 1 ? 'Yesterday, ' : '') + dateText));
+
+      // The last 7 days.
+      const days = mk('div', 'days');
+      days.setAttribute('role', 'group');
+      days.setAttribute('aria-label', 'Day');
+      for (let k = 0; k < 7; k += 1) {
+        const b = mk('button', k === s.day ? 'on' : '', dayName(h, new Date(this._dayRange(k).from)));
+        b.type = 'button';
+        b.setAttribute('aria-pressed', k === s.day ? 'true' : 'false');
+        b.addEventListener('click', () => {
+          if (s.day === k) return;
+          s.day = k;
+          s.token += 1;
+          s.data = {};
+          s.loaded = false;
+          this._fillSheet(true);
+          this._loadSheet(s);
+        });
+        days.appendChild(b);
+      }
+      frag.appendChild(days);
+
+      const p = this._panel('Stops', list && list.length ? 'Newest first' : '');
+      if (!list) p.appendChild(s.loaded ? mk('div', 'muted', 'No history for this day.') : this._loading());
+      else if (!list.length) p.appendChild(mk('div', 'muted', 'No stops this day.'));
+      else list.slice().reverse().forEach((x) => p.appendChild(this._stopItem(x, day.from, day.to, now)));
+      frag.appendChild(p);
+      frag.appendChild(mk('div', 'note', 'Worked out from Home Assistant\'s history of where the car was and how fast it was going. '
+        + 'FLEETA sends these every few minutes, so a stop of only a minute or two may not show. Tap a place to open it in Google Maps.'));
+      frag.appendChild(this._acts([
+        { icon: 'mdi:history', label: 'History', run: () => this._sheetMoreInfo(ids.tracker) },
+        c.places_path ? { icon: 'mdi:view-dashboard-outline', label: 'Your stops page', run: () => { this._closeSheet(true); this._navigate(c.places_path); } } : null,
+      ]));
+    }
+
+    /* ---------- The trip's route on a screen ---------- */
+    async _sheetRouteMap(s, from, to) {
+      const holder = s.mapEl;
+      let lib = null;
+      try { lib = await loadMapLib(); } catch (e) { lib = null; }
+      if (this._sheet !== s) return;
+      if (!lib) { this._sheetHaMap(s, holder, from); return; }
+      const host = mk('div');
+      if (holder.parentNode) holder.parentNode.replaceChild(host, holder);
+      s.mapEl = host;
+      let rm = null;
+      try {
+        rm = new RouteMap(lib.L, host, lib.css, {});
+        s.routeMap = rm;
+        const eff = this._eff();
+        rm.setLook(eff.look, !!(this._hass.themes && this._hass.themes.darkMode), await tileSource(this._hass));
+        rm.setZones(this._zoneList());
+        rm.showNote('Loading the route…');
+        const end = Math.min(to + 60000, from + 25 * 3600000, Date.now());
+        const ask = { type: 'fleeta/route', entity_id: this._ids.tracker, start_time: new Date(from - 60000).toISOString(), end_time: new Date(end).toISOString() };
+        let data = await this._hass.callWS(ask);
+        if (this._sheet !== s || s.routeMap !== rm) return;
+        let segs = data && Array.isArray(data.segments) ? data.segments : [];
+        rm.setRoute(segs, eff.colour, true);
+        rm.showNote(segs.length ? '' : 'No route for this trip');
+        // Gaps still being matched to roads: ask again while the screen is open.
+        for (let tries = 0; data && data.pending > 0 && tries < 15; tries += 1) {
+          await new Promise((r) => setTimeout(r, PENDING_RETRY_MS));
+          if (this._sheet !== s || s.routeMap !== rm) return;
+          data = await this._hass.callWS(ask);
+          if (this._sheet !== s || s.routeMap !== rm) return;
+          segs = data && Array.isArray(data.segments) ? data.segments : segs;
+          rm.setRoute(segs, eff.colour, false);
+        }
+      } catch (e) {
+        if (rm && s.routeMap === rm) rm.showNote('The route is not available just now');
+        else if (!rm) this._sheetHaMap(s, host, from);
+      }
+    }
+    // Home Assistant's own map card, if the card's own map cannot load.
+    async _sheetHaMap(s, holder, from) {
+      try {
+        const hours = Math.max(1, Math.min(168, Math.ceil((Date.now() - from) / 3600000)));
+        const helpers = window.loadCardHelpers ? await window.loadCardHelpers() : null;
+        if (!helpers) throw new Error('no card helpers');
+        const el = await helpers.createCardElement(this._mapConfig(this._ids.tracker, hours, 14));
+        el.hass = this._hass;
+        if (this._sheet !== s) return;
+        s.mapEl = el;
+        if (holder.parentNode) holder.parentNode.replaceChild(el, holder);
+      } catch (e) {
+        holder.textContent = 'Map not available';
+      }
+    }
+
+    /* ---------- FLEETA settings ---------- */
+    _sheetSettings(s, frag) {
+      const h = this._hass;
+      const ids = this._ids;
+      const eff = this._eff();
+      s.info = s.info || new Set();
+      const who = h.user && h.user.name ? clean(h.user.name) : '';
+      this._head(s, 'mdi:cog-outline', 'FLEETA settings', who ? 'Saved for ' + who : 'Saved for you');
+      const save = (patch) => this._savePrefs(Object.assign({}, this._prefs || {}, patch));
+      const row = (key, label, control, info) => {
+        const r = mk('div', 'srow');
+        const top = add(mk('div', 'stop'), mk('div', 'slab', label), control);
+        const ib = mk('button', 'ib');
+        ib.type = 'button';
+        ib.title = 'What this means';
+        ib.setAttribute('aria-label', 'About ' + label);
+        add(ib, mkIcon('mdi:information-outline'));
+        const txt = mk('div', 'sinfo', info);
+        const paint = () => { txt.hidden = !s.info.has(key); ib.setAttribute('aria-expanded', s.info.has(key) ? 'true' : 'false'); ib.classList.toggle('on', s.info.has(key)); };
+        ib.addEventListener('click', () => { if (s.info.has(key)) s.info.delete(key); else s.info.add(key); paint(); });
+        paint();
+        top.appendChild(ib);
+        return add(r, top, txt);
+      };
+      const select = (label, choices, value, onChange) => {
+        const sel = mk('select', 'ssel');
+        sel.setAttribute('aria-label', label);
+        choices.forEach(([v, text]) => { const o = mk('option', '', text); o.value = String(v); sel.appendChild(o); });
+        sel.value = String(value);
+        sel.addEventListener('change', () => onChange(sel.value));
+        return sel;
+      };
+      const colour = (label, value, onChange) => {
+        const inp = mk('input', 'scol');
+        inp.type = 'color';
+        inp.value = toHex(value);
+        inp.setAttribute('aria-label', label);
+        inp.addEventListener('change', () => onChange(inp.value));
+        return inp;
+      };
+
+      const map = this._panel('Map');
+      add(map,
+        row('look', 'Map colours', select('Map colours', LOOK_CHOICES, eff.look, (v) => save({ look: v })),
+          'How the map looks: the OpenStreetMap map in Light, Colourful, Grey or Dark colours. Follow my theme switches between Colourful and Dark '
+          + 'with your Home Assistant theme. The map pictures come through your own Home Assistant (2026.11 and newer); on older versions they come '
+          + 'straight from OpenStreetMap, which then sees which area is being looked at.'),
+        row('colour', 'Route colour', colour('Route colour', eff.colour, (v) => save({ colour: v })),
+          'The latest drive is drawn in this colour and earlier ones in paler shades of it, so you can see the order the car went in. '
+          + 'Small arrows along the route show which way it was going. Dashed parts are guessed (see Road guessing).'),
+        row('hours', 'Hours shown', select('Hours shown', HOUR_CHOICES.map((x) => [x, hourText(x)]), eff.hours, (v) => save({ hours: Number(v) })),
+          'How much of the day the route shows when the card opens. The hours list under the map changes it for now, on that device. '
+          + 'The route never goes back past midnight: pick a date under the map to look at an earlier day.'));
+      frag.appendChild(map);
+
+      const tr = this._panel('Trace');
+      add(tr,
+        row('moving', 'Moving', colour('Trace colour while moving', eff.trace.moving, (v) => save({ moving: v })),
+          'Trace plays the chosen day and hours with a small car, over and over until you tap Trace again. It hurries through stops, '
+          + 'so a whole day plays in under a minute. The car is this colour while it is moving.'),
+        row('stopped', 'Stopped', colour('Trace colour while stopped', eff.trace.stopped, (v) => save({ stopped: v })),
+          'The car\'s colour while it is stopped. Each stop shows for about a second, whatever its length.'),
+        row('guess', 'Guessed or unknown', colour('Trace colour where guessed', eff.trace.guess, (v) => save({ guess: v })),
+          'The car\'s colour where its position is guessed: the camera was offline or sent no detailed track, so the way between two known points '
+          + 'is worked out. These parts are dashed on the map.'));
+      frag.appendChild(tr);
+
+      const rg = this._panel('Road guessing');
+      const sw = ids.guess && h.states[ids.guess];
+      const on = !!sw && sw.state === 'on';
+      const tog = mk('button', 'tog' + (on ? ' on' : ''));
+      tog.type = 'button';
+      tog.setAttribute('role', 'switch');
+      tog.setAttribute('aria-checked', on ? 'true' : 'false');
+      tog.setAttribute('aria-label', 'Guess roads when offline');
+      tog.disabled = !sw;
+      tog.addEventListener('click', () => {
+        if (!ids.guess) return;
+        tog.disabled = true;
+        h.callService('switch', on ? 'turn_off' : 'turn_on', { entity_id: ids.guess }).catch(() => { tog.disabled = false; });
+      });
+      add(rg, row('road', 'Guess roads when offline', tog,
+        'On: a gap in the route (the camera was offline, or only the every-few-minutes positions are known) follows the most likely road, '
+        + 'worked out by a free OpenStreetMap routing service run by FOSSGIS. Only the two ends of each gap are sent, each gap once, '
+        + 'and FOSSGIS keeps a log of the requests. It is the likeliest road, usually the quickest, so now and then it will not be the road actually taken. '
+        + 'Off: a gap is a straight dashed line and nothing is sent. This is one setting for the whole of Home Assistant, not just for you.'));
+      if (!sw) rg.appendChild(mk('div', 'muted', 'Not available: update the FLEETA integration to 1.6.0 or newer.'));
+      frag.appendChild(rg);
+
+      const acc = this._panel('FLEETA account');
+      const calls = ids.calls && h.states[ids.calls];
+      const ca = (calls && calls.attributes) || {};
+      const tier = ca.tier ? words(String(ca.tier)) : '';
+      const gps = this._route && this._route.data ? this._route.data.gps_days : null;
+      const days = gps != null ? (gps ? gps + ' days' + (tier ? ' (' + tier + ' plan)' : '') : 'None on this plan') : (tier ? tier + ' plan' : 'Not known yet');
+      const used = calls && isFinite(Number(calls.state)) ? num(h, Number(calls.state), 0) + (isFinite(Number(ca.monthly_limit)) ? ' of ' + num(h, Number(ca.monthly_limit), 0) : '') : '-';
+      const iv = ids.interval && h.states[ids.interval];
+      const every = iv && isFinite(Number(iv.state)) ? 'Every ' + num(h, Number(iv.state), 1) + ' min' : '-';
+      add(acc,
+        row('gpsdays', 'GPS history kept', mk('div', 'sval', days),
+          'FLEETA keeps the dashcam\'s detailed GPS track for 30 days on Standard, 90 on Pro and 120 on Enterprise. '
+          + 'For older days, or plans without it, the route uses the positions Home Assistant saved (usually the last 10 days).'),
+        row('calls', 'API calls this month', mk('div', 'sval', used),
+          'FLEETA allows a set number of calls a month. The integration paces itself so it never runs out: more often while driving, less while parked. '
+          + 'A finished trip\'s track is read once and remembered, so looking back at the route costs very few calls.'),
+        row('interval', 'Checks FLEETA', mk('div', 'sval', every),
+          'How often the integration asks FLEETA where the car is, worked out from the calls left this month. You can only slow it down, '
+          + 'in Settings › Devices & services › FLEETA (BlackVue) › Configure.'));
+      frag.appendChild(acc);
+
+      const about = this._panel('About these settings');
+      about.appendChild(mk('div', 'note', 'These settings are yours: saved in Home Assistant for your user, and the same on every device. '
+        + 'Anyone who has not changed them sees the card\'s own settings from the dashboard editor.'));
+      frag.appendChild(about);
+      frag.appendChild(this._acts([
+        { icon: 'mdi:restore', label: 'Use the card\'s settings', run: () => this._savePrefs({}) },
+      ]));
+      frag.appendChild(mk('div', 'note', 'FLEETA Car v' + VERSION + '. Unofficial; not made or endorsed by BlackVue or FLEETA.'));
     }
 
     /* ---------- Speed ---------- */
@@ -1564,27 +2712,12 @@
         frag.appendChild(mk('div', 'sub', when(h, tStart) + endText + (dur ? ' · ' + dur : '')));
       } else frag.appendChild(mk('div', 'sub', 'No finished trip yet.'));
 
-      // The route on Home Assistant's own map, from the start of the trip.
+      // The trip's own route on the card's map (Home Assistant's map if that cannot load).
       if (this._config.show_map !== false && isFinite(tStart)) {
         const box = mk('div', 'mapbox');
         if (!s.mapEl) {
           s.mapEl = mk('div', 'none', 'Loading map…');
-          const hours = Math.max(1, Math.min(168, Math.ceil((Date.now() - tStart) / 3600000)));
-          const cfg = this._mapConfig(ids.tracker, hours, 14);
-          const holder = s.mapEl;
-          (async () => {
-            try {
-              const helpers = window.loadCardHelpers ? await window.loadCardHelpers() : null;
-              if (!helpers) throw new Error('no card helpers');
-              const el = await helpers.createCardElement(cfg);
-              el.hass = this._hass;
-              if (this._sheet !== s) return;
-              s.mapEl = el;
-              if (holder.parentNode) holder.parentNode.replaceChild(el, holder);
-            } catch (e) {
-              holder.textContent = 'Map not available';
-            }
-          })();
+          this._sheetRouteMap(s, tStart, isFinite(tEnd) ? tEnd : Date.now());
         }
         box.appendChild(s.mapEl);
         frag.appendChild(box);
@@ -1803,7 +2936,7 @@
   window.customCards.push({
     type: TAG,
     name: 'FLEETA Car',
-    description: 'Your BlackVue dashcam car: map, route, status, speed, last trip and the last camera event with its picture, with a detail screen for each.',
+    description: 'Your BlackVue dashcam car: map, route, status, speed, last trip, places stopped and the last camera event with its picture, with a detail screen for each.',
     preview: true,
     documentationURL: 'https://github.com/0xwilko/ha-fleeta',
   });

@@ -240,6 +240,10 @@ class FleetaCoordinator(DataUpdateCoordinator[FleetaData]):
         self._trips_checked: dict[str, datetime] = {}
         self._pictures_checked: set[str] = set()
         self._picture_wanted: dict[str, tuple[str, int]] = {}
+        # Road guessing for gaps in the card's route (set by its switch, off until switched on).
+        self.guess_roads = False
+        # The card's route service (route.FleetaRoute), set up with the integration.
+        self.route: Any = None
 
     @property
     def fixed_minutes(self) -> int:
