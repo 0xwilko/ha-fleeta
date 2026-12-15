@@ -4,7 +4,7 @@
 (() => {
   const TAG = 'fleeta-card';
   if (customElements.get(TAG)) return;
-  const VERSION = '1.7.1';
+  const VERSION = '1.7.2';
 
   const DEFAULTS = {
     place: 'zone', hours_to_show: 24, map_style: 'light', trail_buttons: true, show_map: true,
@@ -22,18 +22,14 @@
     if (/iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) return APP_IOS;
     return FLEETA_WEB;
   };
-  // Opens a web address in a new tab, or in the phone's browser from the Home Assistant app.
-  // A real link is clicked rather than calling window.open: the Home Assistant iPhone/iPad app
-  // ignores window.open from a card, but it always opens a link that is marked to open in a new tab.
-  const openUrl = (url) => {
-    const a = document.createElement('a');
-    a.href = url;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+  // Everything the card opens (a website, Google Maps, a saved video or picture) is a real link
+  // the person taps. The Home Assistant iPhone and iPad app only follows links tapped by hand:
+  // it ignores pages opened by a script, so nothing here opens a page from code.
+  const linkTo = (node, href, download) => {
+    node.setAttribute('href', href);
+    if (download) node.setAttribute('download', download);
+    else { node.setAttribute('target', '_blank'); node.setAttribute('rel', 'noopener noreferrer'); }
+    return node;
   };
   // A stop's position in Google Maps (opens the Google Maps app on a phone). Only used when a stop is tapped.
   const mapLink = (lat, lon) => 'https://www.google.com/maps/search/?api=1&query=' + Number(lat).toFixed(5) + ',' + Number(lon).toFixed(5);
@@ -569,6 +565,8 @@
   .act{font:inherit;flex:1;display:flex;align-items:center;justify-content:center;gap:8px;min-height:46px;padding:6px 10px;border-radius:14px;
     font-size:14px;font-weight:600;color:#e6ecfb;cursor:pointer;
     background:linear-gradient(160deg,rgba(40,64,128,.9),rgba(20,36,80,.9));border:1px solid rgba(140,170,255,.32)}
+  a.act,a.it{text-decoration:none;color:inherit;-webkit-touch-callout:none}
+  a.act{color:#e6ecfb}
   .act.pri{background:linear-gradient(160deg,#4b7cff,#1f46c8);border-color:rgba(160,190,255,.55);color:#fff}
   .act ha-icon{--mdc-icon-size:20px}
   .seg{display:flex;gap:4px}
@@ -2100,16 +2098,20 @@
       pairs.filter((p) => p).forEach(([l, v]) => add(g, add(mk('div', 'k'), mk('div', 'l', l), mk('div', 'v', v == null || v === '' ? '-' : v))));
       return g;
     }
-    _item(icon, title, small, right) {
-      return add(mk('div', 'it'), mkIcon(icon), add(mk('div', 'a'), document.createTextNode(title), small ? mk('small', '', small) : null), mk('div', 'b', right || ''));
+    _item(icon, title, small, right, tag) {
+      return add(mk(tag || 'div', 'it'), mkIcon(icon), add(mk('div', 'a'), document.createTextNode(title), small ? mk('small', '', small) : null), mk('div', 'b', right || ''));
     }
     _acts(list) {
       const row = mk('div', 'acts');
       list.filter((a) => a).forEach((a) => {
-        const b = mk('button', 'act' + (a.primary ? ' pri' : ''));
-        b.type = 'button';
+        let b;
+        if (a.href) b = linkTo(mk('a', 'act' + (a.primary ? ' pri' : '')), a.href, a.download);
+        else {
+          b = mk('button', 'act' + (a.primary ? ' pri' : ''));
+          b.type = 'button';
+          b.addEventListener('click', a.run);
+        }
         add(b, mkIcon(a.icon), document.createTextNode(a.label));
-        b.addEventListener('click', a.run);
         row.appendChild(b);
       });
       return row;
@@ -2330,17 +2332,12 @@
       else if (st.open) { small = 'Since ' + at(st.from); right = span(now - st.from); }
       else if (st.cut) small = 'From ' + at(st.from);
       else { small = at(st.from) + ' – ' + at(st.to); right = span(st.to - st.from); }
-      const row = this._item(place.icon, place.name, small, right);
+      const row = linkTo(this._item(place.icon, place.name, small, right, 'a'), mapLink(st.lat, st.lon));
       row.classList.add('tap');
       if (place.cls) row.classList.add(place.cls);
-      row.tabIndex = 0;
-      row.setAttribute('role', 'link');
       row.setAttribute('aria-label', place.name + ', ' + small + (right ? ', ' + right : '') + '. Opens Google Maps.');
       row.title = 'Open in Google Maps';
       row.appendChild(mkIcon('mdi:open-in-new', 'gi'));
-      const go = () => openUrl(mapLink(st.lat, st.lon));
-      row.addEventListener('click', go);
-      row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
       return row;
     }
 
@@ -2970,11 +2967,11 @@
       const playing = v && v.state !== 'error';
       add(pad, this._acts([
         cur.video ? { icon: playing ? 'mdi:replay' : 'mdi:play', label: playing ? 'Play again' : 'Play video', primary: true, run: () => this._playVideo(s, cur, ch) } : null,
-        v && v.save ? { icon: 'mdi:download', label: 'Save video', run: () => this._saveVideo(v) } : null,
+        v && v.save ? { icon: 'mdi:download', label: 'Save video', href: v.save, download: v.name + '.mp4' } : null,
       ]));
       add(pad, this._acts([
-        src ? { icon: 'mdi:image-outline', label: 'Save picture', run: () => this._savePicture(src, t) } : null,
-        { icon: 'mdi:open-in-new', label: 'FLEETA website', run: () => openUrl(FLEETA_WEB) },
+        src ? { icon: 'mdi:image-outline', label: 'Save picture', href: src, download: clipName(t, 'picture') + '.jpg' } : null,
+        { icon: 'mdi:open-in-new', label: 'FLEETA website', href: FLEETA_WEB },
       ]));
 
       const rows = s.data.events && s.data.events[ids.event];
@@ -3113,40 +3110,6 @@
         try { v.el.pause(); v.el.removeAttribute('src'); v.el.load(); } catch (e) { /* already gone */ }
       }
     }
-    _saveVideo(v) {
-      if (!v || !v.save) return;
-      const a = document.createElement('a');
-      a.href = v.save;
-      a.download = v.name + '.mp4';
-      a.rel = 'noopener';
-      a.style.display = 'none';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    }
-
-    async _savePicture(src, t) {
-      const d = new Date(isFinite(t) ? t : Date.now());
-      const stamp = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
-        + '_' + String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0');
-      try {
-        const r = await fetch(src, { credentials: 'same-origin' });
-        if (!r.ok) throw new Error('fetch failed');
-        const blob = await r.blob();
-        const ext = /png/.test(blob.type) ? 'png' : /webp/.test(blob.type) ? 'webp' : 'jpg';
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'dashcam-event-' + stamp + '.' + ext;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 5000);
-      } catch (e) {
-        openUrl(src);
-      }
-    }
-
     // Pinch, double-tap or double-click to zoom; drag to look around. At normal size the screen scrolls as usual.
     _zoomable(box, img) {
       const z = { s: 1, x: 0, y: 0 };
