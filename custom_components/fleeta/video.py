@@ -2,8 +2,9 @@
 
 FLEETA hands out a five-minute download link for each camera's clip of an
 event. The link is signed to download, so a page cannot play it. Home
-Assistant fetches the clip once, keeps it for a while in a temporary folder,
-and plays it to the card from its own address (with seeking). Each clip is
+Assistant fetches the clip once, makes it playable in any browser (clipfix),
+keeps it for a while in a temporary folder, and plays it to the card from its
+own address (with seeking). Each clip is
 only fetched from FLEETA once while it is kept, because every link FLEETA
 issues counts against the account's monthly video allowance.
 
@@ -34,7 +35,7 @@ from homeassistant.components.http.auth import async_sign_path
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 
-from . import validate
+from . import clipfix, validate
 from .api import FleetaAuthError, FleetaError, FleetaForbiddenError, FleetaRateLimitError
 from .const import DOMAIN, LOGGER
 
@@ -64,17 +65,26 @@ class Clip:
     size: int
     name: str
     used: float
+    how: str = clipfix.ORIGINAL
 
 
 def _clip_key(event_id: str, channel: str) -> str:
     return hashlib.sha256(f"{event_id}|{channel}".encode()).hexdigest()[:32]
 
 
-def _write(folder: Path, path: Path, data: bytes) -> None:
+def _keep(folder: Path, path: Path, data: bytes) -> tuple[str, int]:
+    """Save the clip, made playable in any browser (see clipfix). Runs in the executor."""
     folder.mkdir(parents=True, exist_ok=True)
+    raw = path.with_suffix(".orig")
     tmp = path.with_suffix(".part")
-    tmp.write_bytes(data)
-    tmp.replace(path)
+    raw.write_bytes(data)
+    try:
+        how = clipfix.prepare(raw, tmp)
+        tmp.replace(path)
+    finally:
+        raw.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
+    return how, path.stat().st_size
 
 
 def _remove(paths: list[Path]) -> None:
@@ -126,8 +136,8 @@ class FleetaClips:
                     await self.hass.async_add_executor_job(_reset, self.folder)
                     self._cleared = True
                 path = self.folder / f"{key}.mp4"
-                await self.hass.async_add_executor_job(_write, self.folder, path, data)
-                clip = Clip(path=path, size=len(data), name=name or "dashcam-event", used=time.monotonic())
+                how, size = await self.hass.async_add_executor_job(_keep, self.folder, path, data)
+                clip = Clip(path=path, size=size, name=name or "dashcam-event", used=time.monotonic(), how=how)
                 self._clips[key] = clip
                 await self._async_tidy(keep=key)
             elif name:
@@ -228,6 +238,8 @@ async def _ws_event_video(
             "download_url": async_sign_path(hass, f"{path}?download=1", LINK_LIFETIME, **sign),
             "channel": channel,
             "size": clip.size,
+            # The clip arrived damaged and was rebuilt from the frames in it.
+            "repaired": clip.how == clipfix.REPAIRED,
         },
     )
 

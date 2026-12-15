@@ -260,7 +260,10 @@ your allowance.
   Home Assistant asks FLEETA for that one camera's clip of that event, downloads it
   from FLEETA's short-lived signed link (the key is never sent with it, local or
   numeric addresses are refused, and only real MP4 clips are kept), and plays it to
-  the card from its own address, which only works for a signed-in user. The clip is
+  the card from its own address, which only works for a signed-in user. If ffmpeg
+  is on the Home Assistant host (it normally is), the clip's sound is turned into
+  AAC so every browser plays it, and a clip that arrived damaged from FLEETA is
+  rebuilt from the frames in it; this all happens inside Home Assistant. The clip is
   kept in a temporary folder for 30 minutes after it was last played (at most 6
   clips), so playing it again does not ask FLEETA again. Each clip fetched counts
   once against your plan's monthly video allowance (FLEETA counts 6 MB a clip).

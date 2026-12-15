@@ -2962,6 +2962,9 @@
         ['Speed', evSpeed != null ? num(h, evSpeed, 0) + ' ' + unit : '-'],
         ['Where', where],
       ]));
+      if (v && v.state === 'ready' && v.repaired) {
+        pad.appendChild(mk('div', 'note', 'FLEETA\'s copy of this clip was damaged. Home Assistant rebuilt it from the frames it could find, so parts may be missing or blocky.'));
+      }
       const playing = v && v.state !== 'error';
       add(pad, this._acts([
         cur.video ? { icon: playing ? 'mdi:replay' : 'mdi:play', label: playing ? 'Play again' : 'Play video', primary: true, run: () => this._playVideo(s, cur, ch) } : null,
@@ -3077,6 +3080,7 @@
         el.src = url;
         v.el = el;
         v.save = clipUrl(r.download_url);
+        v.repaired = r.repaired === true;
         v.state = 'ready';
         this._fillSheet(true);
         // The tap that asked for it was a moment ago, so a phone may only allow playing without sound.
