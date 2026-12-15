@@ -4,7 +4,7 @@
 (() => {
   const TAG = 'fleeta-card';
   if (customElements.get(TAG)) return;
-  const VERSION = '1.7.0';
+  const VERSION = '1.7.1';
 
   const DEFAULTS = {
     place: 'zone', hours_to_show: 24, map_style: 'light', trail_buttons: true, show_map: true,
@@ -1476,7 +1476,9 @@
       if (this._rm) this._rm.trace(this._trace, this._eff().trace, (t) => clock(this._hass, new Date(t)));
     }
     _moreInfo(entityId) {
-      this.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId }, bubbles: true, composed: true }));
+      // If the dashboard has redrawn this card while a screen was open, ask Home Assistant itself.
+      const target = this.isConnected ? this : document.querySelector('home-assistant') || this;
+      target.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId }, bubbles: true, composed: true }));
     }
     // From a detail screen: close it first, so Home Assistant's own window is not hidden behind it.
     _sheetMoreInfo(entityId) {
