@@ -16,6 +16,9 @@ from .const import API_BASE_URL, API_TIMEOUT_SECONDS, LOGGER
 MAX_RESPONSE_BYTES = 2_000_000
 # Event pictures are small stills; anything bigger is refused.
 MAX_PICTURE_BYTES = 1_500_000
+# An event clip is a short MP4 (FLEETA meters it as 6 MB); anything bigger is refused.
+MAX_VIDEO_BYTES = 120_000_000
+VIDEO_TIMEOUT_SECONDS = 120
 
 
 async def _read_limited(resp: aiohttp.ClientResponse, limit: int) -> bytes | None:
@@ -264,6 +267,42 @@ class FleetaApi:
         body = await self._get("/v1/events", {"psn": psn, "limit": 5, "include": "thumbnail"})
         rows = body.get("data")
         return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+    async def get_event_video(self, event_id: str, channel: str) -> bytes:
+        """Return one camera's clip of an event (GET /v1/events/{id}/video).
+
+        FLEETA answers with a five-minute download link; the clip is fetched
+        from it straight away. Each link counts once against the account's
+        monthly video allowance, so callers keep the clip rather than ask again.
+        """
+        body = await self._get(f"/v1/events/{quote(event_id, safe='')}/video", {"channel": channel})
+        data = body.get("data") if isinstance(body.get("data"), dict) else {}
+        url = validate.https_url(data.get("url"))
+        if url is None:
+            raise FleetaConnectionError("FLEETA sent no usable video link")
+        return await self._download_video(url)
+
+    async def _download_video(self, url: str) -> bytes:
+        """Download a clip from a signed link (the API key is never sent with it)."""
+        try:
+            async with self._session.get(
+                url,
+                headers={"Accept": "video/mp4,video/*"},
+                timeout=aiohttp.ClientTimeout(total=VIDEO_TIMEOUT_SECONDS),
+                allow_redirects=False,
+            ) as resp:
+                if resp.status != 200:
+                    raise FleetaConnectionError(f"Video download returned {resp.status}", status=resp.status)
+                data = await _read_limited(resp, MAX_VIDEO_BYTES)
+        except (TimeoutError, asyncio.TimeoutError) as err:
+            raise FleetaConnectionError("Timed out downloading the video") from err
+        except aiohttp.ClientError as err:
+            raise FleetaConnectionError(f"Video download failed: {type(err).__name__}") from err
+        if data is None:
+            raise FleetaConnectionError("The video is too large")
+        if validate.video_type(data) is None:
+            raise FleetaConnectionError("The download was not an MP4 video")
+        return data
 
     async def download_picture(self, url: str) -> tuple[bytes, str] | None:
         """Download an event picture from the link FLEETA handed out.

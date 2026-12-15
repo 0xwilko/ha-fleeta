@@ -17,6 +17,7 @@ from .api import FleetaApi
 from .const import CARD_URL, DOMAIN, MANUFACTURER, MAP_LIB_URL, WEB_VIEWER_URL
 from .coordinator import FleetaConfigEntry, FleetaCoordinator
 from .route import FleetaRoute, async_register_route_api
+from .video import async_register_video_api
 
 _LOGGER = logging.getLogger(__name__)
 _CARD_REGISTERED = f"{DOMAIN}_card_registered"
@@ -65,6 +66,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: FleetaConfigEntry) -> bo
     coordinator.route = FleetaRoute(hass, coordinator)
     entry.runtime_data = coordinator
     async_register_route_api(hass)
+    async_register_video_api(hass)
 
     # Register the account device first so the dashcams can be linked to it.
     dr.async_get(hass).async_get_or_create(
