@@ -159,8 +159,8 @@ down, tapping outside it or tapping **X**:
 |---|---|
 | Status or Last GPS fix | How long the car has been parked or driving and where, a bar of today's parked and driving times, today's stops (named from your zones, with **7 days** for the Places stopped screen), and **Show on map** |
 | Speed | The speed now, a speed graph for the last trip or the last 6 hours, top and average speed, trips today and speed events in the last 7 days |
-| Last trip | Distance, start and end times, the route on the map, where it started and finished, driving time, time stopped on the way, average and top speed, and the last 7 days of trips |
-| Last event | The dashcam's picture full size (pinch, double-tap or double-click to zoom), when and where it happened, which cameras recorded video, **Watch in FLEETA**, **Save picture** and the last 7 days of events |
+| Last trip | Distance, start and end times, the route on the map, where it started and finished, driving time, time stopped on the way, average and top speed, and the last 7 days of trips. Tap a trip in the list to see that trip the same way |
+| Last event | The dashcam's picture full size (pinch, double-tap or double-click to zoom), when and where it happened, which cameras recorded video, **Play video** (with **Front** and **Rear** buttons when both cameras recorded), **Save video**, **Save picture**, **FLEETA website** and the last 7 days of events. Tap an event in the list to see it and play its video |
 | **Places stopped** button | Every place the car stopped at that day, newest first, with the time it got there, the time it left and how long it stayed. Pick **Today**, **Yesterday** or any of the last 7 days. Tap a place to open it in Google Maps |
 
 Every detail screen has a **History** button for Home Assistant's own history view.
@@ -254,8 +254,19 @@ your allowance.
 ## Privacy and security
 
 - Your API key is stored only in Home Assistant. It is never written to the log.
-- Read-only: the integration never changes camera settings and never requests
-  video, so it does not use your video allowance or the camera's mobile data.
+- Read-only: the integration never changes camera settings and never asks the
+  camera to upload anything, so it does not use the camera's mobile data.
+- Event video is only fetched when you tap **Play video** or an event in the list.
+  Home Assistant asks FLEETA for that one camera's clip of that event, downloads it
+  from FLEETA's short-lived signed link (the key is never sent with it, local or
+  numeric addresses are refused, and only real MP4 clips are kept), and plays it to
+  the card from its own address, which only works for a signed-in user. If ffmpeg
+  is on the Home Assistant host (it normally is), the clip's sound is turned into
+  AAC so every browser plays it, and a clip that arrived damaged from FLEETA is
+  rebuilt from the frames in it; this all happens inside Home Assistant. The clip is
+  kept in a temporary folder for 30 minutes after it was last played (at most 6
+  clips), so playing it again does not ask FLEETA again. Each clip fetched counts
+  once against your plan's monthly video allowance (FLEETA counts 6 MB a clip).
 - It talks to `openapi.fleeta.io` and refuses redirects, so the key cannot be sent
   anywhere else. Event pictures are downloaded from the short-lived signed link
   FLEETA gives with each event; the key is never sent with that download, links
@@ -290,7 +301,7 @@ your allowance.
   position to OpenStreetMap (`nominatim.openstreetmap.org`) to look up the street
   and town, at most once a minute, and remembers the answers on that device. In a
   zone such as Home it shows the zone name and looks nothing up. It is off by default.
-  The **Live**, **Recorded**, **FLEETA app** and **Watch in FLEETA** buttons only
+  The **Live**, **Recorded**, **FLEETA app** and **FLEETA website** buttons only
   open the FLEETA website or app store page when you tap them; nothing is sent with them.
   Tapping a place on the **Places stopped** screen opens Google Maps at that position,
   so Google gets that one position; nothing is sent unless you tap a place.

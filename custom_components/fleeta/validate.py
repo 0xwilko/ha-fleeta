@@ -236,6 +236,13 @@ def image_type(data: Any) -> str | None:
     return None
 
 
+def video_type(data: Any) -> str | None:
+    """Return "video/mp4" if the bytes really are an MP4 (or QuickTime) clip."""
+    if not isinstance(data, (bytes, bytearray)) or len(data) < 12:
+        return None
+    return "video/mp4" if data[4:8] == b"ftyp" else None
+
+
 MAX_TRACK_POINTS = 2000
 # A jump between two points faster than this is a GPS glitch and is skipped.
 MAX_PLAUSIBLE_KMH = 250.0

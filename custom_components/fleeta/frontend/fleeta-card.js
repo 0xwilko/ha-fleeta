@@ -4,7 +4,7 @@
 (() => {
   const TAG = 'fleeta-card';
   if (customElements.get(TAG)) return;
-  const VERSION = '1.6.1';
+  const VERSION = '1.7.1';
 
   const DEFAULTS = {
     place: 'zone', hours_to_show: 24, map_style: 'light', trail_buttons: true, show_map: true,
@@ -66,6 +66,17 @@
   };
   const SPEED_EVENTS = ['overspeed', 'speed_limit', 'geofence_speed'];
   const CHANNEL_TEXT = { front: 'Front', rear: 'Rear', interior: 'Inside', option: 'Extra' };
+  const CHANNEL_ORDER = ['front', 'rear', 'interior', 'option'];
+  // The camera channels an event recorded on, in a fixed order (front first).
+  const evChannels = (list) => CHANNEL_ORDER.filter((c) => Array.isArray(list) && list.includes(c));
+  // File name for a saved clip, e.g. dashcam-2026-12-15_1928-rear.
+  const clipName = (t, ch) => {
+    const d = new Date(isFinite(t) ? t : Date.now());
+    const p2 = (v) => String(v).padStart(2, '0');
+    return 'dashcam-' + d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + '_' + p2(d.getHours()) + p2(d.getMinutes()) + '-' + ch;
+  };
+  // Only Home Assistant's own playback address for a clip is ever played or saved.
+  const clipUrl = (u) => (typeof u === 'string' && u.startsWith('/api/fleeta/event_video/') ? u : null);
 
   // One shared cache of place names, so several cards and page reloads don't repeat lookups.
   const GEO_KEY = 'fleeta-card-places';
@@ -577,6 +588,26 @@
   .zoom.zoomed .hint{display:none}
   .nopic{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;height:180px;color:#8ea0c8;font-size:14px;background:#070b16}
   .nopic ha-icon{--mdc-icon-size:40px;color:#3a4e86}
+  .vbox{position:relative;width:100%;aspect-ratio:16/9;max-height:70vh;background:#000;display:flex;align-items:center;justify-content:center;overflow:hidden}
+  .vbox.idle{background:radial-gradient(circle at 50% 45%,#16213f,#03050b 70%)}
+  .vbox video{display:block;width:100%;height:100%;max-height:70vh;background:#000;object-fit:contain}
+  .vmsg{display:flex;flex-direction:column;align-items:center;gap:10px;padding:16px;text-align:center;color:#cfd6e4;font-size:14px;line-height:1.35;max-width:440px}
+  .vmsg.err ha-icon{--mdc-icon-size:36px;color:#ff8a80}
+  .spin{width:34px;height:34px;border-radius:50%;border:3px solid rgba(160,190,255,.25);border-top-color:#8fb0ff;animation:fl-spin 1s linear infinite}
+  @keyframes fl-spin{to{transform:rotate(360deg)}}
+  .snd{position:absolute;left:10px;top:10px;font-size:12px;padding:4px 9px;border-radius:10px;background:rgba(0,0,0,.6);color:#cfd6e4;pointer-events:none}
+  .playbtn{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:68px;height:68px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+    cursor:pointer;padding:0;color:#fff;background:rgba(31,70,200,.85);border:2px solid rgba(200,215,255,.85);box-shadow:0 4px 18px rgba(0,0,0,.5)}
+  .playbtn ha-icon{--mdc-icon-size:38px;margin-left:3px}
+  .playbtn:focus-visible{outline:none;box-shadow:0 0 0 3px #6f95ff}
+  .zoom.zoomed .playbtn{display:none}
+  .chs{display:flex;gap:8px;margin-top:12px}
+  .chs button{flex:1;font:inherit;font-size:14px;font-weight:700;min-height:40px;border-radius:12px;cursor:pointer;color:#cfd6e4;
+    background:rgba(255,255,255,.06);border:1px solid rgba(160,190,255,.25)}
+  .chs button.on{color:#fff;background:linear-gradient(160deg,#4b7cff,#1f46c8);border-color:rgba(160,190,255,.55)}
+  .chs button:focus-visible{outline:none;box-shadow:0 0 0 2px #6f95ff}
+  .it.sel{background:rgba(75,124,255,.18);border-radius:10px;margin:0 -8px;padding-left:8px;padding-right:8px}
+  .acts + .acts{margin-top:10px}
   @media (min-width:700px){
     .sheet{left:50%;top:50%;bottom:auto;right:auto;width:min(540px,92vw);height:auto;max-height:86vh;border-radius:22px;
       border:1.5px solid rgba(125,155,255,.45);transform:translate(-50%,-46%);opacity:0;transition:transform .22s ease,opacity .22s ease}
@@ -1445,7 +1476,9 @@
       if (this._rm) this._rm.trace(this._trace, this._eff().trace, (t) => clock(this._hass, new Date(t)));
     }
     _moreInfo(entityId) {
-      this.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId }, bubbles: true, composed: true }));
+      // If the dashboard has redrawn this card while a screen was open, ask Home Assistant itself.
+      const target = this.isConnected ? this : document.querySelector('home-assistant') || this;
+      target.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId }, bubbles: true, composed: true }));
     }
     // From a detail screen: close it first, so Home Assistant's own window is not hidden behind it.
     _sheetMoreInfo(entityId) {
@@ -1922,6 +1955,7 @@
       if (!s) return;
       this._sheet = null;
       document.removeEventListener('keydown', s.onKey);
+      this._stopVideo(s);
       const gone = () => {
         if (s.host.parentNode) s.host.parentNode.removeChild(s.host);
         if (s.routeMap) { s.routeMap.destroy(); s.routeMap = null; }
@@ -1941,10 +1975,9 @@
       const week = now - 7 * 86400000;
       const today = dayStart(now);
       const h = this._hass;
-      const trip = ids.trip && h.states[ids.trip];
-      const ta = (trip && trip.attributes) || {};
-      const tStart = Date.parse(ta.started_at);
-      const tEnd = Date.parse(ta.ended_at) || now;
+      const sel = this._tripNow(s);
+      const tStart = sel.start;
+      const tEnd = sel.end || now;
       const jobs = [];
       // A screen can ask again (another day picked); only the latest answer is kept.
       const token = s.token;
@@ -2023,6 +2056,8 @@
       };
       const sig = WATCH[s.kind].map((k) => ids[k] && h.states[ids[k]]);
       if (!force && s.sig && sig.every((x, i) => x === s.sig[i])) return;
+      // A clip on show is not interrupted by the car's readings changing.
+      if (!force && s.vid && s.vid.state === 'ready') return;
       s.sig = sig;
       const name = this._el && this._el.name ? this._el.name.textContent : '';
       const keep = s.body.scrollTop;
@@ -2036,6 +2071,12 @@
       s.body.textContent = '';
       s.body.appendChild(frag);
       s.body.scrollTop = keep;
+      // Moving a playing clip pauses it: carry on from the same place.
+      if (s.vid && s.vid.resume && s.vid.el) {
+        s.vid.resume = false;
+        const p = s.vid.el.play();
+        if (p && p.catch) p.catch(() => {});
+      }
     }
 
     /* ---------- pieces used on the screens ---------- */
@@ -2655,15 +2696,45 @@
     }
 
     // Time actually driving during the last trip (from the Status history), and the average speed.
-    _tripFigures(s) {
+    // The trip on show: the one picked from Recent trips, else the last trip.
+    _tripNow(s) {
       const h = this._hass;
       const ids = this._ids;
       const trip = ids.trip && h.states[ids.trip];
+      const ok = !!trip && !BAD.includes(trip.state);
       const ta = (trip && trip.attributes) || {};
-      const tStart = Date.parse(ta.started_at);
-      const tEnd = Date.parse(ta.ended_at) || Date.now();
-      const dist = Number(trip && trip.state);
-      const dUnit = ta.unit_of_measurement || '';
+      const unit = ta.unit_of_measurement || '';
+      const latest = { a: ta, ok, start: Date.parse(ta.started_at), end: Date.parse(ta.ended_at), dist: Number(trip && trip.state), unit, latest: true };
+      if (!s || s.trip == null || s.trip === latest.start) return latest;
+      const rows = s.data.trips && s.data.trips[ids.trip];
+      const x = rows ? this._tripList(rows).find((r) => r.start === s.trip) : null;
+      return x ? { a: x.a || {}, ok: true, start: x.start, end: x.end || NaN, dist: x.dist, unit, latest: false } : latest;
+    }
+    _pickTrip(s, x) {
+      if (this._sheet !== s) return;
+      const latest = this._tripNow(Object.assign({}, s, { trip: null }));
+      const pick = x.start === latest.start ? null : x.start;
+      if (pick === (s.trip == null ? null : s.trip)) { s.body.scrollTop = 0; return; }
+      s.trip = pick;
+      // Fresh map and figures for this trip; the list itself stays.
+      if (s.routeMap) { s.routeMap.destroy(); s.routeMap = null; }
+      s.mapEl = null;
+      s.token += 1;
+      s.data = { trips: s.data.trips };
+      s.loaded = false;
+      this._fillSheet(true);
+      s.body.scrollTop = 0;
+      this._loadSheet(s);
+    }
+    _tripFigures(s) {
+      const h = this._hass;
+      const ids = this._ids;
+      const sel = this._tripNow(s);
+      const ta = sel.a;
+      const tStart = sel.start;
+      const tEnd = sel.end || Date.now();
+      const dist = sel.dist;
+      const dUnit = sel.unit;
       const avgUnit = dUnit === 'mi' ? 'mph' : dUnit === 'km' ? 'km/h' : '';
       const total = Number(ta.duration_minutes) * 60000;
       const rows = s.data.tripStatus && s.data.tripStatus[ids.status];
@@ -2674,7 +2745,7 @@
         if (drive < 60000) drive = null;
       }
       const hours = (drive || total) / 3600000;
-      const avg = trip && !BAD.includes(trip.state) && isFinite(dist) && hours > 0 && avgUnit ? num(h, dist / hours, 0) + ' ' + avgUnit : '-';
+      const avg = sel.ok && isFinite(dist) && hours > 0 && avgUnit ? num(h, dist / hours, 0) + ' ' + avgUnit : '-';
       return {
         drive,
         stopped: drive != null && total > 0 ? Math.max(0, total - drive) : null,
@@ -2690,7 +2761,7 @@
         const start = Date.parse(r.a && r.a.started_at);
         const dist = Number(r.s);
         if (!isFinite(start) || !isFinite(dist)) return;
-        seen.set(start, { start, end: Date.parse(r.a.ended_at) || null, dist, minutes: Number(r.a.duration_minutes) });
+        seen.set(start, { start, end: Date.parse(r.a.ended_at) || null, dist, minutes: Number(r.a.duration_minutes), a: r.a });
       });
       return [...seen.values()].sort((a, b) => b.start - a.start);
     }
@@ -2702,7 +2773,10 @@
         const a = r.a || {};
         const t = Date.parse(a.occurred_at) || Date.parse(r.s);
         if (!a.event_type || !isFinite(t)) return;
-        seen.set(a.event_id || String(t), { t, type: a.event_type, video: !!a.has_video });
+        seen.set(a.event_id || String(t), {
+          id: a.event_id || null, t, type: a.event_type, video: !!a.has_video && !!a.event_id, channels: evChannels(a.channels),
+          speed: a.speed_kmh, lat: a.latitude, lon: a.longitude,
+        });
       });
       return [...seen.values()].sort((a, b) => b.t - a.t);
     }
@@ -2711,16 +2785,16 @@
     _sheetTrip(s, frag, name) {
       const h = this._hass;
       const ids = this._ids;
-      const trip = ids.trip && h.states[ids.trip];
       const speed = ids.speed && h.states[ids.speed];
-      this._head(s, 'mdi:map-marker-distance', 'Last trip', name);
-      const ok = trip && !BAD.includes(trip.state);
-      const ta = (trip && trip.attributes) || {};
-      const dUnit = ta.unit_of_measurement || '';
-      const dist = Number(trip && trip.state);
+      const sel = this._tripNow(s);
+      this._head(s, 'mdi:map-marker-distance', sel.latest ? 'Last trip' : 'Trip', name);
+      const ok = sel.ok;
+      const ta = sel.a;
+      const dUnit = sel.unit;
+      const dist = sel.dist;
       frag.appendChild(this._hero(ok && isFinite(dist) ? num(h, dist, 1) : '-', dUnit === 'mi' ? 'miles' : dUnit));
-      const tStart = Date.parse(ta.started_at);
-      const tEnd = Date.parse(ta.ended_at);
+      const tStart = sel.start;
+      const tEnd = sel.end;
       if (isFinite(tStart)) {
         const endText = isFinite(tEnd) ? ' → ' + (dayStart(tEnd) === dayStart(tStart) ? clock(h, new Date(tEnd)) : when(h, tEnd)) : '';
         const dur = mins(ta.duration_minutes);
@@ -2768,7 +2842,20 @@
       else {
         const list = this._tripList(rows).filter((x) => x.start >= Date.now() - 7 * 86400000).slice(0, 20);
         if (!list.length) p.appendChild(mk('div', 'muted', 'No trips in the last 7 days.'));
-        list.forEach((x) => p.appendChild(this._item('mdi:car-arrow-right', when(h, x.start), mins(x.minutes) || '', num(h, x.dist, 1) + (dUnit ? ' ' + dUnit : ''))));
+        list.forEach((x) => {
+          const right = num(h, x.dist, 1) + (dUnit ? ' ' + dUnit : '');
+          const row = this._item('mdi:car-arrow-right', when(h, x.start), mins(x.minutes) || '', right);
+          row.classList.add('tap');
+          if (x.start === tStart) { row.classList.add('sel'); row.setAttribute('aria-current', 'true'); }
+          row.tabIndex = 0;
+          row.setAttribute('role', 'button');
+          row.setAttribute('aria-label', 'Trip ' + when(h, x.start) + ', ' + right + '. Shows this trip.');
+          row.appendChild(mkIcon('mdi:chevron-right', 'gi'));
+          const go = () => this._pickTrip(s, x);
+          row.addEventListener('click', go);
+          row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+          p.appendChild(row);
+        });
       }
       frag.appendChild(p);
       frag.appendChild(this._acts([
@@ -2776,54 +2863,118 @@
       ]));
     }
 
-    /* ---------- Last event (large picture) ---------- */
-    _sheetEvent(s, frag) {
+    /* ---------- Events: the last one, or one picked from the list, with its video ---------- */
+    // The event on show: the one picked from Recent events, else the latest.
+    _evNow(s) {
       const h = this._hass;
       const ids = this._ids;
       const ev = ids.event && h.states[ids.event];
-      const speed = ids.speed && h.states[ids.speed];
-      const ok = ev && !BAD.includes(ev.state);
+      const ok = !!ev && !BAD.includes(ev.state);
       const a = (ok && ev.attributes) || {};
       const pic = ids.picture && h.states[ids.picture];
       const pa = (pic && pic.attributes) || {};
-      const type = a.event_type || pa.event_type;
-      this._head(s, (type && EVENT_ICON[type]) || 'mdi:cctv', 'Last event', type ? this._eventText(type) : 'None yet');
+      const latest = {
+        id: a.event_id || pa.event_id || null,
+        type: a.event_type || pa.event_type || null,
+        t: Date.parse(a.occurred_at) || Date.parse(pa.occurred_at) || (ok ? Date.parse(ev.state) : NaN),
+        video: !!a.has_video && !!a.event_id,
+        channels: evChannels(a.channels),
+        speed: a.speed_kmh, lat: a.latitude, lon: a.longitude,
+        latest: true, ok,
+      };
+      if (!s.pick || s.pick === latest.id) return latest;
+      const rows = s.data.events && s.data.events[ids.event];
+      const x = rows ? this._eventList(rows).find((e) => e.id === s.pick) : null;
+      return x ? Object.assign({}, x, { latest: false, ok: true }) : latest;
+    }
+    // The camera picked for an event: the one chosen, else front, else the first it recorded on.
+    _evChannel(s, cur) {
+      const list = cur.channels.length ? cur.channels : ['front'];
+      return s.ch && list.includes(s.ch) ? s.ch : list[0];
+    }
+    _sheetEvent(s, frag) {
+      const h = this._hass;
+      const ids = this._ids;
+      const speed = ids.speed && h.states[ids.speed];
+      const cur = this._evNow(s);
+      const ch = this._evChannel(s, cur);
+      this._head(s, (cur.type && EVENT_ICON[cur.type]) || 'mdi:cctv', cur.latest ? 'Last event' : 'Event', cur.type ? this._eventText(cur.type) : cur.ok ? 'Event' : 'None yet');
 
-      const src = this._picture();
-      if (src) {
+      // The picture FLEETA keeps is for the latest event with video only.
+      const pic = ids.picture && h.states[ids.picture];
+      const picId = pic && pic.attributes ? pic.attributes.event_id : null;
+      const src = cur.latest || (picId && picId === cur.id) ? this._picture() : null;
+      const v = s.vid && s.vid.id === cur.id && s.vid.ch === ch ? s.vid : null;
+      if (v) frag.appendChild(this._videoBox(s, v));
+      else if (src) {
         const z = mk('div', 'zoom');
         const img = mk('img');
-        img.alt = 'Dashcam picture of the last event';
+        img.alt = 'Dashcam picture of the event';
         img.src = src;
         img.draggable = false;
         add(z, img, mk('span', 'hint', 'Pinch or double-tap to zoom'));
         this._zoomable(z, img);
+        if (cur.video) z.appendChild(this._playOverlay(s, cur, ch));
         frag.appendChild(z);
+      } else if (cur.video) {
+        const box = add(mk('div', 'vbox idle'), this._playOverlay(s, cur, ch));
+        frag.appendChild(box);
       } else {
-        frag.appendChild(add(mk('div', 'nopic'), mkIcon('mdi:image-off-outline'), mk('span', '', 'No picture for this event')));
+        frag.appendChild(add(mk('div', 'nopic'), mkIcon('mdi:image-off-outline'), mk('span', '', cur.ok ? 'No picture or video for this event' : 'No events yet')));
       }
 
       const pad = mk('div', 'pad');
-      const t = Date.parse(a.occurred_at) || Date.parse(pa.occurred_at) || (ok ? Date.parse(ev.state) : NaN);
-      const ch = Array.isArray(a.channels) ? a.channels.map((c) => CHANNEL_TEXT[c] || words(c)).filter((x) => x) : [];
+      // Which camera to watch, when the event recorded on more than one.
+      if (cur.video && cur.channels.length > 1) {
+        const seg = mk('div', 'chs');
+        seg.setAttribute('role', 'group');
+        seg.setAttribute('aria-label', 'Camera');
+        cur.channels.forEach((c) => {
+          const b = mk('button', c === ch ? 'on' : '', CHANNEL_TEXT[c] || words(c));
+          b.type = 'button';
+          b.setAttribute('aria-pressed', c === ch ? 'true' : 'false');
+          b.addEventListener('click', () => {
+            if (c === ch) return;
+            s.ch = c;
+            // Already watching: switch to the other camera straight away.
+            if (s.vid && s.vid.id === cur.id) this._playVideo(s, cur, c);
+            else this._fillSheet(true);
+          });
+          seg.appendChild(b);
+        });
+        pad.appendChild(seg);
+      }
+
+      const t = cur.t;
+      const chText = cur.channels.map((c) => CHANNEL_TEXT[c] || words(c));
       const unit = (speed && speed.attributes.unit_of_measurement) || 'km/h';
-      const evSpeed = a.speed_kmh != null ? fromKmh(a.speed_kmh, unit) : null;
-      let where = a.latitude != null ? this._zoneAt(Number(a.latitude), Number(a.longitude)) || 'Unnamed place' : null;
+      const evSpeed = cur.speed != null ? fromKmh(cur.speed, unit) : null;
+      let where = cur.lat != null ? this._zoneAt(Number(cur.lat), Number(cur.lon)) || 'Unnamed place' : null;
       if (!where) {
         // No position with the event: use where the car was at that moment.
-        const rows = s.data.evPlace && s.data.evPlace[ids.tracker];
+        const rows = cur.latest ? s.data.evPlace && s.data.evPlace[ids.tracker]
+          : s.placeFor && s.placeFor.id === cur.id && s.placeFor.rows ? s.placeFor.rows[ids.tracker] : null;
         const at = rows && isFinite(t) ? this._stateAt(this._stretches(rows, t - 1800000, Date.now()), t) : null;
-        where = at ? this._zoneText(at) : s.loaded ? '-' : '…';
+        const waiting = cur.latest ? !s.loaded : !(s.placeFor && s.placeFor.id === cur.id && s.placeFor.done);
+        where = at ? this._zoneText(at) : waiting ? '…' : '-';
       }
       add(pad, this._kv([
         ['When', isFinite(t) ? when(h, t) : '-'],
-        ['Video', a.has_video ? (ch.length ? ch.join(' + ') : 'Yes') : ok ? 'No video' : '-'],
+        ['Video', cur.video ? (chText.length ? chText.join(' + ') : 'Yes') : cur.ok ? 'No video' : '-'],
         ['Speed', evSpeed != null ? num(h, evSpeed, 0) + ' ' + unit : '-'],
         ['Where', where],
       ]));
+      if (v && v.state === 'ready' && v.repaired) {
+        pad.appendChild(mk('div', 'note', 'FLEETA\'s copy of this clip was damaged. Home Assistant rebuilt it from the frames it could find, so parts may be missing or blocky.'));
+      }
+      const playing = v && v.state !== 'error';
       add(pad, this._acts([
-        { icon: 'mdi:play-circle-outline', label: 'Watch in FLEETA', primary: true, run: () => openUrl(FLEETA_WEB) },
-        src ? { icon: 'mdi:download', label: 'Save picture', run: () => this._savePicture(src, t) } : null,
+        cur.video ? { icon: playing ? 'mdi:replay' : 'mdi:play', label: playing ? 'Play again' : 'Play video', primary: true, run: () => this._playVideo(s, cur, ch) } : null,
+        v && v.save ? { icon: 'mdi:download', label: 'Save video', run: () => this._saveVideo(v) } : null,
+      ]));
+      add(pad, this._acts([
+        src ? { icon: 'mdi:image-outline', label: 'Save picture', run: () => this._savePicture(src, t) } : null,
+        { icon: 'mdi:open-in-new', label: 'FLEETA website', run: () => openUrl(FLEETA_WEB) },
       ]));
 
       const rows = s.data.events && s.data.events[ids.event];
@@ -2832,11 +2983,146 @@
       else {
         const list = this._eventList(rows).filter((x) => x.t >= Date.now() - 7 * 86400000).slice(0, 25);
         if (!list.length) p.appendChild(mk('div', 'muted', 'No events in the last 7 days.'));
-        list.forEach((x) => p.appendChild(this._item(EVENT_ICON[x.type] || 'mdi:cctv', this._eventText(x.type), when(h, x.t), x.video ? 'Video' : '')));
+        list.forEach((x) => p.appendChild(this._eventRow(s, x, cur)));
       }
       pad.appendChild(p);
       if (ids.event) add(pad, this._acts([{ icon: 'mdi:history', label: 'History', run: () => this._sheetMoreInfo(ids.event) }]));
       frag.appendChild(pad);
+    }
+    // One event in the list: tap to see it (and play its video).
+    _eventRow(s, x, cur) {
+      const h = this._hass;
+      const name = this._eventText(x.type);
+      const row = this._item(EVENT_ICON[x.type] || 'mdi:cctv', name, when(h, x.t), x.video ? 'Video' : '');
+      row.classList.add('tap');
+      if (cur && x.id && x.id === cur.id) {
+        row.classList.add('sel');
+        row.setAttribute('aria-current', 'true');
+      }
+      row.tabIndex = 0;
+      row.setAttribute('role', 'button');
+      row.setAttribute('aria-label', name + ', ' + when(h, x.t) + (x.video ? '. Plays the video.' : '. Shows the event.'));
+      row.appendChild(mkIcon(x.video ? 'mdi:play-circle-outline' : 'mdi:chevron-right', 'gi'));
+      const go = () => this._pickEvent(s, x);
+      row.addEventListener('click', go);
+      row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+      return row;
+    }
+    _pickEvent(s, x) {
+      if (this._sheet !== s) return;
+      const latest = this._evNow(Object.assign({}, s, { pick: null }));
+      this._stopVideo(s);
+      s.pick = x.id && x.id !== latest.id ? x.id : null;
+      s.ch = null;
+      // Where the car was, if FLEETA sent no position with this event.
+      if (s.pick && x.lat == null && isFinite(x.t) && !(s.placeFor && s.placeFor.id === x.id)) {
+        const ids = this._ids;
+        const pf = { id: x.id, rows: null, done: false };
+        s.placeFor = pf;
+        this._history([ids.tracker], x.t - 1800000, Math.min(Date.now(), x.t + 300000), false)
+          .then((d) => { pf.rows = d; })
+          .catch(() => { pf.rows = null; })
+          .then(() => { pf.done = true; if (this._sheet === s && s.placeFor === pf) this._fillSheet(true); });
+      }
+      const cur = this._evNow(s);
+      s.body.scrollTop = 0;
+      if (cur.video) this._playVideo(s, cur, this._evChannel(s, cur));
+      else this._fillSheet(true);
+    }
+    _playOverlay(s, cur, ch) {
+      const b = mk('button', 'playbtn');
+      b.type = 'button';
+      b.setAttribute('aria-label', 'Play the ' + (CHANNEL_TEXT[ch] || ch).toLowerCase() + ' camera video');
+      add(b, mkIcon('mdi:play'));
+      b.addEventListener('click', (e) => { e.stopPropagation(); this._playVideo(s, cur, ch); });
+      b.addEventListener('touchend', (e) => e.stopPropagation());
+      b.addEventListener('dblclick', (e) => e.stopPropagation());
+      return b;
+    }
+    _videoBox(s, v) {
+      const box = mk('div', 'vbox');
+      if (v.state === 'loading') {
+        add(box, add(mk('div', 'vmsg'), mk('div', 'spin'), mk('span', '', 'Getting the ' + (CHANNEL_TEXT[v.ch] || v.ch).toLowerCase() + ' camera video from FLEETA…')));
+      } else if (v.state === 'error') {
+        add(box, add(mk('div', 'vmsg err'), mkIcon('mdi:video-off-outline'), mk('span', '', v.msg)));
+      } else {
+        v.resume = !!v.el && !v.el.paused && !v.el.ended && v.el.isConnected;
+        box.appendChild(v.el);
+        if (v.muted) box.appendChild(mk('div', 'snd', 'Sound off: tap the speaker'));
+      }
+      return box;
+    }
+    // Ask Home Assistant for the clip (it fetches it from FLEETA once), then play it here.
+    async _playVideo(s, cur, ch) {
+      if (this._sheet !== s || !cur || !cur.id || !cur.video) return;
+      this._stopVideo(s);
+      const v = { id: cur.id, ch, state: 'loading', el: null, save: null, msg: '', muted: false, resume: false, name: clipName(cur.t, ch) };
+      s.vid = v;
+      s.ch = ch;
+      this._fillSheet(true);
+      s.body.scrollTop = 0;
+      try {
+        const r = await this._hass.callWS({ type: 'fleeta/event_video', entity_id: this._ids.tracker, event_id: cur.id, channel: ch, name: v.name });
+        if (this._sheet !== s || s.vid !== v) return;
+        const url = clipUrl(r && r.url);
+        if (!url) throw new Error('');
+        const el = document.createElement('video');
+        el.className = 'vplay';
+        el.controls = true;
+        el.playsInline = true;
+        el.setAttribute('playsinline', '');
+        el.setAttribute('webkit-playsinline', '');
+        el.preload = 'auto';
+        el.addEventListener('error', () => {
+          if (s.vid !== v || !el.getAttribute('src')) return;
+          v.state = 'error';
+          v.msg = 'The video would not play here. Use Save video to keep it, or open the FLEETA website.';
+          this._fillSheet(true);
+        });
+        el.src = url;
+        v.el = el;
+        v.save = clipUrl(r.download_url);
+        v.repaired = r.repaired === true;
+        v.state = 'ready';
+        this._fillSheet(true);
+        // The tap that asked for it was a moment ago, so a phone may only allow playing without sound.
+        const p = el.play();
+        if (p && p.catch) {
+          p.catch(() => {
+            if (s.vid !== v) return;
+            el.muted = true;
+            v.muted = true;
+            const q = el.play();
+            if (q && q.catch) q.catch(() => {});
+            this._fillSheet(true);
+          });
+        }
+      } catch (e) {
+        if (this._sheet !== s || s.vid !== v) return;
+        v.state = 'error';
+        const said = e && typeof e.message === 'string' ? clean(e.message) : '';
+        v.msg = said && said.length > 8 ? said : 'The video could not be fetched. Try again shortly.';
+        this._fillSheet(true);
+      }
+    }
+    _stopVideo(s) {
+      const v = s && s.vid;
+      if (!v) return;
+      s.vid = null;
+      if (v.el) {
+        try { v.el.pause(); v.el.removeAttribute('src'); v.el.load(); } catch (e) { /* already gone */ }
+      }
+    }
+    _saveVideo(v) {
+      if (!v || !v.save) return;
+      const a = document.createElement('a');
+      a.href = v.save;
+      a.download = v.name + '.mp4';
+      a.rel = 'noopener';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
     }
 
     async _savePicture(src, t) {
