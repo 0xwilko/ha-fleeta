@@ -4,7 +4,7 @@
 (() => {
   const TAG = 'fleeta-card';
   if (customElements.get(TAG)) return;
-  const VERSION = '1.6.0';
+  const VERSION = '1.6.1';
 
   const DEFAULTS = {
     place: 'zone', hours_to_show: 24, map_style: 'light', trail_buttons: true, show_map: true,
@@ -22,7 +22,19 @@
     if (/iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) return APP_IOS;
     return FLEETA_WEB;
   };
-  const openUrl = (url) => { window.open(url, '_blank', 'noopener'); };
+  // Opens a web address in a new tab, or in the phone's browser from the Home Assistant app.
+  // A real link is clicked rather than calling window.open: the Home Assistant iPhone/iPad app
+  // ignores window.open from a card, but it always opens a link that is marked to open in a new tab.
+  const openUrl = (url) => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
   // A stop's position in Google Maps (opens the Google Maps app on a phone). Only used when a stop is tapped.
   const mapLink = (lat, lon) => 'https://www.google.com/maps/search/?api=1&query=' + Number(lat).toFixed(5) + ',' + Number(lon).toFixed(5);
 
@@ -366,6 +378,7 @@
   .lh ha-icon{flex:none;--mdc-icon-size:26px;color:#5a86ff}
   .lh span{min-width:0;font-size:15.5px;font-weight:700;line-height:1.15}
   .go{font:inherit;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:58px;padding:6px 4px;
+    box-sizing:border-box;text-decoration:none;-webkit-tap-highlight-color:transparent;
     border-radius:14px;font-size:13px;font-weight:600;line-height:1.1;color:#e6ecfb;text-align:center;cursor:pointer;
     background:linear-gradient(160deg,rgba(40,64,128,.9),rgba(20,36,80,.9));border:1px solid rgba(140,170,255,.32)}
   .go ha-icon{--mdc-icon-size:22px;color:#8fb0ff}
@@ -1314,13 +1327,13 @@
         <div class="links">
           <div class="lrow l-foot">
             <div class="lh"><ha-icon icon="mdi:video"></ha-icon><span>Footage</span></div>
-            <button class="go" type="button" data-go="live" title="Open the FLEETA website"><ha-icon icon="mdi:video-outline"></ha-icon>Live</button>
-            <button class="go" type="button" data-go="recorded" title="Open the FLEETA website"><ha-icon icon="mdi:movie-open-outline"></ha-icon>Recorded</button>
+            <a class="go" data-go="live" target="_blank" rel="noopener noreferrer" title="Open the FLEETA website"><ha-icon icon="mdi:video-outline"></ha-icon>Live</a>
+            <a class="go" data-go="recorded" target="_blank" rel="noopener noreferrer" title="Open the FLEETA website"><ha-icon icon="mdi:movie-open-outline"></ha-icon>Recorded</a>
           </div>
           <div class="lrow l-car">
             <div class="lh"><ha-icon icon="mdi:map-marker-multiple"></ha-icon><span class="lname"></span></div>
             <button class="go" type="button" data-go="places"><ha-icon icon="mdi:map-marker-outline"></ha-icon>Places stopped</button>
-            <button class="go" type="button" data-go="app"><ha-icon icon="mdi:cellphone"></ha-icon>FLEETA app</button>
+            <a class="go" data-go="app" target="_blank" rel="noopener noreferrer" title="Get or open the FLEETA app"><ha-icon icon="mdi:cellphone"></ha-icon>FLEETA app</a>
           </div>
         </div>
         <div class="tiles">
@@ -1355,12 +1368,14 @@
       bind(this._el.speed, () => this._openSheet('speed', this._el.speed));
       bind(this._el.trip, () => this._openSheet('trip', this._el.trip));
       bind(this._el.event, () => this._openSheet('event', this._el.event));
+      // Live, Recorded and FLEETA app are real links, so a tap opens them in every browser and in the
+      // Home Assistant app. Places stopped is a button that opens the card's own screen.
+      card.querySelector('[data-go="live"]').href = FLEETA_WEB;
+      card.querySelector('[data-go="recorded"]').href = FLEETA_WEB;
+      card.querySelector('[data-go="app"]').href = appLink();
       card.querySelectorAll('.go').forEach((b) => b.addEventListener('click', (e) => {
         e.stopPropagation();
-        const go = b.getAttribute('data-go');
-        if (go === 'live' || go === 'recorded') openUrl(FLEETA_WEB);
-        else if (go === 'app') openUrl(appLink());
-        else if (go === 'places') this._openSheet('places', b);
+        if (b.getAttribute('data-go') === 'places') this._openSheet('places', b);
       }));
       // Day, hours, Trace and settings under the map.
       const el = this._el;
